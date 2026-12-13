@@ -532,6 +532,96 @@ class TestEvents(TranscriptCase):
         self.assertEqual(2, self.report()["events_total"])
 
 
+class TestNearMisses(TranscriptCase):
+    """Each anchored count is printed beside what its anchor refused, so a
+    matcher that stops matching reads as a near miss rather than as quiet."""
+
+    def text(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            fr.print_text(self.report(), 15)
+        return out.getvalue()
+
+    def test_event_section_prints_at_zero_when_watchers_ran(self):
+        self.write([rec_launch(PR_41_URL)])
+        r = self.report()
+        self.assertEqual((1, 0), (r["launches"], r["events_total"]))
+        self.assertIn("Watcher events — what actually woke sessions (0):",
+                      self.text())
+
+    def test_event_section_is_omitted_with_no_launch_and_no_header(self):
+        self.write([rec_nudge(NUDGE_CREATE)])
+        self.assertNotIn("Watcher events", self.text())
+
+    def test_a_header_with_no_pr_line_is_a_near_miss(self):
+        """A filtered read leaves the header beside a later field."""
+        self.write([rec_result(numbered(
+            "PR-SENTINEL EVENT: ready\nmergeStateStatus: CLEAN"))])
+        r = self.report()
+        self.assertEqual((0, 1), (r["events_total"], r["events_near_miss"]))
+        self.assertRegex(self.text(), r"\n\s+1  near miss\s+an event header")
+
+    def test_a_header_at_end_of_output_is_a_near_miss(self):
+        self.write([rec_result("PR-SENTINEL EVENT: conflict")])
+        self.assertEqual(1, self.report()["events_near_miss"])
+
+    def test_a_whole_report_is_not_a_near_miss(self):
+        self.write([rec_result(report_text("ready", PR_41_URL))])
+        r = self.report()
+        self.assertEqual((1, 0), (r["events_total"], r["events_near_miss"]))
+
+    def test_a_header_inside_source_is_not_a_near_miss(self):
+        """Only a whole-line header is one; the watcher's own source and a test
+        asserting on the string put it mid-line."""
+        self.write([rec_result('echo "PR-SENTINEL EVENT: $1"\n'
+                               '    self.assertIn("PR-SENTINEL EVENT: ready")')])
+        self.assertEqual(0, self.report()["events_near_miss"])
+
+    def test_a_near_miss_read_twice_counts_once(self):
+        text = "PR-SENTINEL EVENT: ready\nmergeStateStatus: CLEAN"
+        self.write([rec_result(text, tool_use_id="a"),
+                    rec_result(numbered(text), tool_use_id="b")])
+        self.assertEqual(1, self.report()["events_near_miss"])
+
+    def test_a_refusal_behind_an_unknown_prefix_is_a_near_miss(self):
+        """The shape Q78 was: a new harness prefix the deny anchor refuses."""
+        reason = guard.build_reason("gh_run_watch")
+        self.write([rec_bash("gh run watch 1", background=False),
+                    rec_guard_deny("PreToolUse:Bash hook blocked: " + reason)])
+        r = self.report()
+        self.assertEqual((0, 1), (r["denies"], r["denies_near_miss"]))
+        self.assertRegex(self.text(),
+                         r"Guard decisions \(PreToolUse\): 0\n"
+                         r"\s+1  near miss")
+
+    def test_a_refusal_with_no_call_to_join_is_a_near_miss(self):
+        self.write([rec_guard_deny(hook_error(guard.build_reason("sleep_loop")),
+                                   tool_use_id="toolu_orphan")])
+        r = self.report()
+        self.assertEqual((0, 1), (r["denies"], r["denies_near_miss"]))
+
+    def test_a_read_deny_is_not_a_near_miss(self):
+        self.write([rec_bash("gh run watch 1", background=False),
+                    rec_guard_deny(hook_error(guard.build_reason(
+                        "gh_run_watch")))])
+        r = self.report()
+        self.assertEqual((1, 0), (r["denies"], r["denies_near_miss"]))
+        self.assertRegex(self.text(), r"\n\s+0  near miss\s+a `pr-sentinel")
+
+    def test_a_refusal_that_did_not_error_is_not_a_near_miss(self):
+        """A `cat` of the guard's source names the string and succeeded."""
+        self.write([rec_bash("cat guard.py"),
+                    rec_result("x = 'pr-sentinel: refusing to foreground'",
+                               tool_use_id="toolu_bash")])
+        self.assertEqual(0, self.report()["denies_near_miss"])
+
+    def test_one_near_miss_deny_recorded_twice_counts_once(self):
+        rec = rec_guard_deny("Blocked: pr-sentinel: refusing a SECOND watcher",
+                             tool_use_id="toolu_x")
+        self.write([rec, rec])
+        self.assertEqual(1, self.report()["denies_near_miss"])
+
+
 # --- follow-through ----------------------------------------------------------
 
 class TestFollowThrough(TranscriptCase):
