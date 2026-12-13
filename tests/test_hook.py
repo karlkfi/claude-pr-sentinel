@@ -564,6 +564,29 @@ class PushDirectory(unittest.TestCase):
         make_repo_with_remote(self.forge, "git@github.com:owner/repo.git")
         make_repo_with_remote(self.scratch, os.path.join(self.tmp, "r.git"))
 
+    def test_a_cd_behind_a_reserved_word_moves_the_push(self):
+        """`if cd x; then git push` runs the push in x: the `cd` reads past
+        `if` as the push reads past `then` (Q73)."""
+        for cmd in ("if cd " + self.scratch + "; then git push origin x; fi",
+                    "{ cd " + self.scratch + "; }; git push origin x",
+                    "! cd " + self.scratch + "; git push origin x"):
+            self.assertIsNone(hook.detect_action(cmd, self.forge), cmd)
+        # `git -C` is read past `then` too: from the scratch repo, a push into
+        # the forge nudges.
+        self.assertEqual(hook.detect_action(
+            "if true; then git -C " + self.forge + " push origin x; fi",
+            self.scratch), "git_push")
+
+    def test_a_cd_that_may_not_run_leaves_the_directory_unknown(self):
+        """A branch not taken or a loop run zero times leaves the shell where
+        it was, so after one the push's repository is unknown, which nudges."""
+        for cmd in ("if false; then cd " + self.scratch + "; fi; git push origin x",
+                    "if c; then :; else cd " + self.scratch + "; fi; git push origin x",
+                    "for d in; do cd " + self.scratch + "; done; git push origin x",
+                    "function f { cd " + self.scratch + "; }; git push origin x",
+                    "f() { cd " + self.scratch + "; }; git push origin x"):
+            self.assertEqual(hook.detect_action(cmd, self.forge), "git_push", cmd)
+
     def test_cd_into_a_scratch_repo_is_silent(self):
         # The observed shape: a forge session building a throwaway repo.
         for cmd in ("cd " + self.scratch + " && git push origin abc:refs/x",

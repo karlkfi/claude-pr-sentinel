@@ -234,6 +234,24 @@ class NewlineSeparatorUnit(unittest.TestCase):
                          "gh_run_watch")
 
 
+class ReservedWordCdUnit(unittest.TestCase):
+    """Where a `gh pr create` runs when a `cd` before it sits behind a reserved
+    word (Q73). A branch or loop body may never run, so it names nowhere."""
+
+    def test_a_cd_that_always_runs_moves_the_create(self):
+        for cmd in ("if cd /b; then gh pr create; fi",
+                    "{ cd /b; }; gh pr create",
+                    "while cd /b; do gh pr create; break; done"):
+            self.assertEqual(guard.pr_create_cwd("/a", cmd), "/b", cmd)
+
+    def test_a_cd_that_may_not_run_names_nowhere(self):
+        for cmd in ("if c; then cd /b; fi; gh pr create",
+                    "if c; then :; else cd /b; fi; gh pr create",
+                    "for d in x; do cd /b; done; gh pr create",
+                    "function f { cd /b; }; gh pr create"):
+            self.assertIsNone(guard.pr_create_cwd("/a", cmd), cmd)
+
+
 class InlineOverrideUnit(unittest.TestCase):
     """The inline `PR_SENTINEL_OVERRIDE=<reason>` prefix — the only form of the
     escape hatch a session can reach from inside a Bash call."""

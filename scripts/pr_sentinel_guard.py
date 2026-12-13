@@ -97,10 +97,6 @@ import pr_sentinel_watchers as watchers   # noqa: E402
 import pr_sentinel_overlap as overlap     # noqa: E402
 import pr_sentinel_tokenize as tokenize   # noqa: E402
 
-# Shell keywords that can lead a simple-command group but aren't the command
-# word itself (e.g. `do sleep 5`). Stripped before reading the leading word.
-_LEADING_KEYWORDS = ('do', 'then', 'else', '{', '(', '!')
-
 # Any of these in the raw command string means it is NOT a single simple
 # command we can safely auto-allow: command separators / operators (`;` `|`
 # `&`), redirects (`<` `>`), command/parameter substitution (`$` backtick),
@@ -227,8 +223,9 @@ _ASSIGNMENT_RE = re.compile(r'\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z', re.S)
 
 
 def _strip_env_prefix(argv):
-    """Drop leading NAME=VALUE assignments so `GH_TOKEN=x gh run watch` still
-    resolves to `gh`."""
+    """Drop leading reserved words and NAME=VALUE assignments so `then
+    GH_TOKEN=x gh run watch` still resolves to `gh` (Q73)."""
+    argv = tokenize.split_reserved(argv)[1]
     i = 0
     while i < len(argv) and _ASSIGNMENT_RE.match(argv[i]):
         i += 1
@@ -247,27 +244,19 @@ def inline_override(command):
     counts: the name as an argument (`echo PR_SENTINEL_OVERRIDE=x && gh run
     watch`) does not, and neither does an empty value."""
     for group in simple_commands(command):
-        argv = list(group)
-        while argv:
-            m = _ASSIGNMENT_RE.match(argv[0])
-            if m:
-                if m.group(1) == 'PR_SENTINEL_OVERRIDE' and m.group(2).strip():
-                    return m.group(2)
-                argv = argv[1:]
-            elif argv[0] in _LEADING_KEYWORDS:
-                argv = argv[1:]
-            else:
+        for word in tokenize.split_reserved(group)[1]:
+            m = _ASSIGNMENT_RE.match(word)
+            if not m:
                 break
+            if m.group(1) == 'PR_SENTINEL_OVERRIDE' and m.group(2).strip():
+                return m.group(2)
     return ''
 
 
 def _leading_word(group):
-    """The command word of a simple-command group, after stripping leading env
-    assignments and leading shell keywords like `do`/`then`. '' if none."""
+    """The command word of a simple-command group, after stripping leading
+    reserved words like `do`/`then` and env assignments. '' if none."""
     argv = _strip_env_prefix(list(group))
-    while argv and argv[0] in _LEADING_KEYWORDS:
-        argv = argv[1:]
-    argv = _strip_env_prefix(argv)
     return os.path.basename(argv[0]) if argv else ''
 
 
@@ -562,6 +551,9 @@ def pr_create_cwd(cwd, command, lenient=False):
         if _is_gh_pr_create(group):
             return here
         if _is_cd(group):
+            if not tokenize.UNSURE_PREFIX.isdisjoint(
+                    tokenize.split_reserved(group)[0]):
+                return None              # a branch or loop body may not run it
             here = _cd_target(group, here or '.')
             if here is None:
                 return None
@@ -626,10 +618,14 @@ def classify_poll(command):
             return 'gh_pr_checks_watch'
         if _is_gh_run_watch(group):
             return 'gh_run_watch'
-        lead = _leading_word(group)
-        if lead in ('while', 'until'):
+        # The second read takes `while` after an assignment too. bash rejects
+        # that string, but it is the shape `build_reason`'s override advice
+        # produces for a loop, and the guard has always read it as one.
+        loop_words = (tokenize.split_reserved(group)[0]
+                      + tokenize.split_reserved(_strip_env_prefix(group))[0])
+        if {'while', 'until'} & set(loop_words):
             has_loop_kw = True
-        elif lead == 'sleep':
+        if _leading_word(group) == 'sleep':
             has_sleep = True
     if has_loop_kw and has_sleep and polls_gh(command):
         return 'sleep_loop'
