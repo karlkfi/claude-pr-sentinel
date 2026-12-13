@@ -59,12 +59,18 @@ per-key call counter.
 
 Tests that assert how long the watcher waits between polls pass
 virtual_clock=True, which stubs `sleep` and `date` as well — see SLEEP_STUB.
+So does any test with a short PR_SENTINEL_TIMEOUT (Q58): on the real clock a
+loaded machine stretches each poll and the budget elapses before the event the
+test is waiting for, or before the polls that give a negative assertion its
+meaning. GH_STUB_DELAY=<seconds> in the environment makes every `gh` call cost
+that much real time, which reproduces that load on demand.
 
 Fixture rule: never use real PR URLs, hosts, or credentials — synthetic
 owner/repo and run ids exercise identical code paths with zero risk.
 """
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import textwrap
@@ -85,6 +91,12 @@ UNMEASURABLE = (
     "the watcher: %s. Under concurrent load that is this suite losing a race "
     "for the machine, not a defect in the code under test."
 )
+
+
+# The most `gh` calls one watch may make before the harness calls it a loop.
+# The suite's largest was 244 (an undraft during a 60s virtual closed-mode
+# watch, measured 2026-12-13); about twice that keeps a runaway cheap.
+MAX_GH_CALLS = 500
 
 
 def timeout_scale():
@@ -109,6 +121,11 @@ GH_STUB = textwrap.dedent(
     # Per-key call counters live in $GH_STUB_DIR/.count.<key>.
     set -u
     dir="$GH_STUB_DIR"
+    # GH_STUB_DELAY: real seconds each call costs, standing in for a loaded
+    # machine. Real /bin/sleep, so the virtual clock does not absorb it.
+    [[ -n "${GH_STUB_DELAY:-}" ]] && /bin/sleep "$GH_STUB_DELAY"
+    # One byte per call: the harness reads this file's growth as progress.
+    printf . >> "$dir/.progress"
 
     # Print fixture <key>, preferring the per-call file key.N (N = this key's
     # own call count). Returns 1 when neither key.N nor key exists. A
@@ -259,6 +276,14 @@ DYING_SLEEP = textwrap.dedent(
     """
 )
 
+# A `sleep` that never returns, and so a watch that stops calling `gh`.
+HANGING_SLEEP = textwrap.dedent(
+    """\
+    #!/usr/bin/env bash
+    exec /bin/sleep 3600
+    """
+)
+
 # The same site failing WITHOUT a signal. errexit propagates this identically,
 # so it is what separates "the harness could not measure" from "the watcher
 # failed" — the two differ only by the status range.
@@ -282,12 +307,12 @@ def sleeps(stderr):
 
 
 class WatcherCase(unittest.TestCase):
-    def _watch(self, pr, run_env, timeout):
+    def _watch(self, pr, run_env, timeout, idle_only=False):
         """Run the watcher, refusing a result that is not a measurement (Q52).
 
         Two ways a run comes back with nothing to assert on:
 
-        The harness cap expires. `subprocess.run(timeout=)` RAISES, so this
+        The harness cap expires: see _run for which bound it is. This
         used to surface as a `TimeoutExpired` error attributed to whichever
         case happened to be holding the machine.
 
@@ -309,22 +334,63 @@ class WatcherCase(unittest.TestCase):
         it now says whose failure it is.
         """
         try:
-            proc = subprocess.run(
-                ["bash", str(WATCHER), pr],
-                capture_output=True, text=True, env=run_env, timeout=timeout,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
+            rc, out, err = self._run(["bash", str(WATCHER), pr], run_env,
+                                     timeout, MAX_GH_CALLS, idle_only)
+        except subprocess.TimeoutExpired as e:
             raise AssertionError(UNMEASURABLE % (
-                "the %ss harness cap expired before the watch finished"
-                % timeout)) from None
-        if proc.returncode > 128:
+                "the %ss harness cap expired %s" % (timeout, e.output))) from None
+        if rc > 128:
             raise AssertionError(UNMEASURABLE % (
                 "the watcher exited %d, which is 128+%d: a child of it died "
                 "on signal %d and errexit propagated that status"
-                % (proc.returncode, proc.returncode - 128,
-                   proc.returncode - 128)))
-        return proc.returncode, proc.stdout, proc.stderr
+                % (rc, rc - 128, rc - 128)))
+        return rc, out, err
+
+    def _run(self, argv, env, cap, max_calls, idle_only=False):
+        """Run argv to completion; (rc, stdout, stderr), or raise
+        TimeoutExpired once it has run `cap` seconds, or with `idle_only`,
+        once it has gone `cap` seconds without a `gh` call.
+
+        A watch on the virtual clock makes a fixed number of polls, so a
+        loaded machine only stretches the gaps between them, and a total cap
+        fails it for being slow: the false red Q58 was. So those runs are
+        bounded on idleness. The stub `gh` appends a byte per call to
+        $GH_STUB_DIR/.progress, and a run that stops growing it has stalled
+        rather than slowed; `max_calls` bounds a poll loop that never ends.
+
+        A real-clock run keeps the total cap. Its budget is wall time and its
+        `gh` calls keep coming once a second, so a watcher that never exits
+        would otherwise run to the 30s default budget and pass.
+        """
+        progress = os.path.join(env.get("GH_STUB_DIR", ""), ".progress")
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env,
+                                start_new_session=True)
+        seen, last = -1, time.monotonic()
+        start = last
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.5)
+                return proc.returncode, out, err
+            except subprocess.TimeoutExpired:
+                calls = (os.path.getsize(progress)
+                         if os.path.exists(progress) else 0)
+                if calls != seen:
+                    seen, last = calls, time.monotonic()
+                now = time.monotonic()
+                stalled = now - last > cap
+                over = not idle_only and now - start > cap
+                if calls > max_calls or stalled or over:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.communicate()
+                    if calls > max_calls:
+                        raise AssertionError(
+                            "the watcher made %d gh calls without finishing, "
+                            "past this harness's ceiling of %d: a poll loop "
+                            "that does not end" % (calls, max_calls)) from None
+                    raise subprocess.TimeoutExpired(
+                        argv, cap, output="with no gh call in that time"
+                        if stalled else "before the watch finished") from None
 
     def run_watcher(self, files, pr="123", env=None, timeout=None,
                     virtual_clock=False, cwd_repo=None, extra_stubs=None):
@@ -375,37 +441,32 @@ class WatcherCase(unittest.TestCase):
         if env:
             run_env.update(env)
 
-        return self._watch(pr, run_env, timeout)
+        return self._watch(pr, run_env, timeout, idle_only=virtual_clock)
 
     def test_the_timeout_scale_reaches_the_subprocess_cap(self):
         """The knob is worth nothing unless it reaches the bound that expires.
 
-        Reads the cap handed to `subprocess.run` rather than the helper's
-        return value, so a scale that is read and then dropped on the way
-        through fails here and passes everywhere else.
+        Reads the cap handed to `_run` rather than the helper's return value,
+        so a scale that is read and then dropped on the way through fails
+        here and passes everywhere else.
         """
         files = {"pr_view": "MERGED\tUNKNOWN\tmain\n"}
         seen = []
-        real = subprocess.run
+        real = self._run
 
-        def spy(*args, **kwargs):
-            # Only the watcher's own call, so a later `subprocess.run` added
-            # inside run_watcher cannot break this as though it were a scale
-            # bug.
-            if args and args[0][:1] == ["bash"] and str(WATCHER) in args[0]:
-                seen.append(kwargs.get("timeout"))
-            return real(*args, **kwargs)
+        def spy(argv, env, cap, max_calls, idle_only=False):
+            seen.append(cap)
+            return real(argv, env, cap, max_calls, idle_only)
 
         saved = os.environ.pop("PR_SENTINEL_PROBE_TIMEOUT_SCALE", None)
 
         def restore():
-            subprocess.run = real
             os.environ.pop("PR_SENTINEL_PROBE_TIMEOUT_SCALE", None)
             if saved is not None:
                 os.environ["PR_SENTINEL_PROBE_TIMEOUT_SCALE"] = saved
 
         self.addCleanup(restore)
-        subprocess.run = spy
+        self._run = spy
         self.run_watcher(files)
         os.environ["PR_SENTINEL_PROBE_TIMEOUT_SCALE"] = "3"
         self.run_watcher(files)
@@ -447,14 +508,55 @@ class WatcherCase(unittest.TestCase):
         self.assertEqual(rc, 7)
 
     def test_an_expired_harness_cap_is_refused_rather_than_raised(self):
-        """The other unmeasurable shape. `subprocess.run(timeout=)` RAISES, so
-        this used to surface as a `TimeoutExpired` error attributed to
-        whichever case happened to be holding the machine."""
+        """The other unmeasurable shape: a watch that stops calling `gh`. It
+        used to surface as a `TimeoutExpired` error attributed to whichever
+        case happened to be holding the machine."""
         with self.assertRaises(AssertionError) as caught:
-            self.run_watcher(self.POLLING, timeout=1)
+            self.run_watcher(self.POLLING, timeout=1,
+                             extra_stubs={"sleep": HANGING_SLEEP})
         msg = str(caught.exception)
         self.assertIn("could not be measured", msg)
         self.assertIn("harness cap expired", msg)
+
+    def test_a_slow_watch_that_keeps_polling_is_not_capped(self):
+        """Q58's second bound. On the virtual clock a watch makes a fixed
+        number of polls, so load stretches the gaps and never the count; the
+        cap fires on a stall, not on a total. Each `gh` call here costs a real
+        0.8s against a 4s cap, and the whole watch runs well past 4s. The gap
+        between the two is the margin for the watcher's own work between
+        calls, which load stretches too: at 0.3s against 2s it ran out at load
+        average 100."""
+        start = time.monotonic()
+        rc, out, _ = self.run_watcher(
+            self.POLLING, timeout=4, virtual_clock=True,
+            env={"PR_SENTINEL_TIMEOUT": "4", "GH_STUB_DELAY": "0.8"})
+        self.assertGreater(time.monotonic() - start, 4)
+        self.assertEqual(rc, 0)
+        self.assertIn("PR-SENTINEL EVENT: timeout", out)
+
+    def test_a_real_clock_watch_that_keeps_polling_is_still_capped(self):
+        """The idle bound is the virtual clock's alone. On the real clock `gh`
+        is called every second, so a watcher that never exits would never go
+        idle and would pass on its own 30s default budget; the total cap is
+        what fails it."""
+        with self.assertRaises(AssertionError) as caught:
+            self.run_watcher(self.POLLING, timeout=2)
+        self.assertIn("harness cap expired before the watch finished",
+                      str(caught.exception))
+
+    def test_a_watch_past_the_call_ceiling_is_a_verdict(self):
+        """The bound the idle cap gives up: a poll loop that never ends keeps
+        calling `gh`, so only a count stops it, and that IS the watcher's
+        defect rather than the machine's."""
+        real = MAX_GH_CALLS
+        self.addCleanup(globals().__setitem__, "MAX_GH_CALLS", real)
+        globals()["MAX_GH_CALLS"] = 3
+        with self.assertRaises(AssertionError) as caught:
+            self.run_watcher(self.POLLING, virtual_clock=True,
+                             env={"PR_SENTINEL_TIMEOUT": "600"})
+        msg = str(caught.exception)
+        self.assertIn("a poll loop that does not end", msg)
+        self.assertNotIn("could not be measured", msg)
 
     def test_the_refusal_begins_above_128(self):
         """128 is bash's own "invalid exit argument"; 129 is the first
@@ -465,19 +567,12 @@ class WatcherCase(unittest.TestCase):
         The watcher itself exits only 0 or 2, so nothing it can legitimately
         return is inside the refused range.
         """
-        real = subprocess.run
-
-        class Fake:
-            def __init__(self, rc):
-                self.returncode, self.stdout, self.stderr = rc, "", ""
-
         def at(rc):
-            self.addCleanup(setattr, subprocess, "run", real)
-            subprocess.run = lambda *a, **k: Fake(rc)
+            self._run = lambda *a: (rc, "", "")
             try:
                 return self._watch("123", {}, 20)
             finally:
-                subprocess.run = real
+                del self._run
 
         for rc in (0, 2, 128):
             self.assertEqual(at(rc)[0], rc,
@@ -587,7 +682,7 @@ class WatcherCase(unittest.TestCase):
         rc, out, _ = self.run_watcher(
             {"pr_view": "OPEN\tCLEAN\tmain\tabc1234def\n",
              "pr_checks": "pending\tbuild\tlink\n"},
-            env={"PR_SENTINEL_TIMEOUT": "3"})
+            env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
         self.assertIn("Head SHA: abc1234def", out)
@@ -600,7 +695,7 @@ class WatcherCase(unittest.TestCase):
         rc, out, _ = self.run_watcher(
             {"pr_view": "OPEN\tCLEAN\tmain\tabc1234def\n",
              "pr_checks": "pass\tbuild\tlink\n"},
-            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "3"},
+            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True,
         )
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: ready_watching", out)
@@ -791,7 +886,7 @@ class WatcherCase(unittest.TestCase):
         the failure is inherited. It must NOT wake the session to fix it, and
         the watch must continue — the terminal event is `timeout`."""
         rc, out, _ = self.run_watcher(
-            self._inherited(), env={"PR_SENTINEL_TIMEOUT": "3"})
+            self._inherited(), env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: base_failure", out)
         self.assertNotIn("EVENT: check_failure", out)
@@ -814,7 +909,7 @@ class WatcherCase(unittest.TestCase):
         """The state cannot move until someone else's fix lands, so re-reporting
         it every poll would be pure noise."""
         rc, out, _ = self.run_watcher(
-            self._inherited(), env={"PR_SENTINEL_TIMEOUT": "4"})
+            self._inherited(), env={"PR_SENTINEL_TIMEOUT": "4"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertEqual(out.count("PR-SENTINEL EVENT: base_failure"), 1)
 
@@ -1242,7 +1337,7 @@ class WatcherCase(unittest.TestCase):
         there is no fix to be behind, and the notice stays non-terminal."""
         files = self._inherited()
         files["compare"] = "behind\n"
-        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "3"})
+        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: base_failure", out)
         self.assertNotIn("EVENT: base_fixed", out)
@@ -1304,7 +1399,7 @@ class WatcherCase(unittest.TestCase):
         """The session has something concrete to do, so this exits and wakes it
         — unlike base_failure, where the wait is the instruction."""
         rc, out, _ = self.run_watcher(
-            self._fixed_base("behind"), env={"PR_SENTINEL_TIMEOUT": "3"})
+            self._fixed_base("behind"), env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertNotIn("EVENT: timeout", out)
         self.assertEqual(out.count("PR-SENTINEL EVENT: base_fixed"), 1)
@@ -1459,7 +1554,7 @@ class WatcherCase(unittest.TestCase):
         which is the promise this defect made good on wrongly. It now names
         both successors and what separates them."""
         rc, out, _ = self.run_watcher(
-            self._inherited(), env={"PR_SENTINEL_TIMEOUT": "3"})
+            self._inherited(), env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertIn("with check_failure once this head has the fix", out)
         self.assertIn("with base_fixed while it still predates it", out)
 
@@ -1504,7 +1599,8 @@ class WatcherCase(unittest.TestCase):
         re-reporting it within seconds. The second launch must decline: same
         event, same head, same failed set."""
         (rc1, out1, _), (rc2, out2, _) = self.relaunch(
-            self._failing(), env={"PR_SENTINEL_TIMEOUT": "3"})
+            self._failing(), env={"PR_SENTINEL_TIMEOUT": "3"},
+            virtual_clock=True)
         self.assertEqual(rc1, 0)
         self.assertIn("PR-SENTINEL EVENT: check_failure", out1)
         self.assertNotIn("EVENT: repeat_failure", out1)
@@ -1529,7 +1625,8 @@ class WatcherCase(unittest.TestCase):
         """Non-terminal, so the poll loop comes round again on a state that by
         definition has not moved — the same reason base_failure fires once."""
         _, (rc, out, _) = self.relaunch(
-            self._failing(), env={"PR_SENTINEL_TIMEOUT": "4"})
+            self._failing(), env={"PR_SENTINEL_TIMEOUT": "4"},
+            virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertEqual(out.count("PR-SENTINEL EVENT: repeat_failure"), 1)
 
@@ -1673,7 +1770,7 @@ class WatcherCase(unittest.TestCase):
         green and the failure really does become this PR's own."""
         (_, out1, _), (rc2, out2, _) = self.relaunch(
             self._inherited(), self._inherited(base_conclusion="success"),
-            env={"PR_SENTINEL_TIMEOUT": "3"})
+            env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertIn("PR-SENTINEL EVENT: base_failure", out1)
         self.assertEqual(rc2, 0)
         self.assertIn("PR-SENTINEL EVENT: check_failure", out2)
@@ -1914,7 +2011,7 @@ class WatcherCase(unittest.TestCase):
             "pr_checks.1": "pass\tbuild\tlink\n",  # the previous run's row
             "pr_checks": "pending\tbuild\tlink\n",
         }
-        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "3"})
+        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
         self.assertNotIn("EVENT: ready", out)
@@ -1929,7 +2026,7 @@ class WatcherCase(unittest.TestCase):
             "pr_checks.3": "pass\tlint\tlink\n",
             "pr_checks": "pending\tbuild\tlink\n",
         }
-        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "4"})
+        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "4"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
         self.assertNotIn("EVENT: ready", out)
@@ -1942,7 +2039,7 @@ class WatcherCase(unittest.TestCase):
             "pr_checks": "pending\tbuild\tlink\n",
         }
         rc, out, _ = self.run_watcher(
-            files, env={"PR_SENTINEL_GREEN_POLLS": "1", "PR_SENTINEL_TIMEOUT": "3"})
+            files, env={"PR_SENTINEL_GREEN_POLLS": "1", "PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: ready", out)
 
@@ -1956,7 +2053,7 @@ class WatcherCase(unittest.TestCase):
         }
         rc, out, _ = self.run_watcher(
             files,
-            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "3"},
+            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True,
         )
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
@@ -1974,7 +2071,7 @@ class WatcherCase(unittest.TestCase):
         none unfinished, with the `tests` run queued in `actions/runs`."""
         files = {"pr_view": self.RERUN_VIEW, "pr_checks": self.OTHER_WORKFLOW,
                  "head_runs": "1\n"}
-        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "3"})
+        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
         self.assertNotIn("EVENT: ready", out)
@@ -1986,7 +2083,7 @@ class WatcherCase(unittest.TestCase):
                  "head_runs": "1\n"}
         _, out, _ = self.run_watcher(
             files,
-            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "3"})
+            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertNotIn("EVENT: ready_watching", out)
 
     def test_a_rerun_that_then_fails_wakes_as_check_failure(self):
@@ -2084,7 +2181,7 @@ class WatcherCase(unittest.TestCase):
                  "pr_checks": "", "pr_checks.stderr": NETWORK_DOWN}
         _, out, _ = self.run_watcher(
             files, env={"PR_SENTINEL_UNCHECKED_GRACE": "0",
-                        "PR_SENTINEL_TIMEOUT": "3"})
+                        "PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
         self.assertNotIn("EVENT: unchecked", out)
         self.assertNotIn("No check ever reported", out)
@@ -2105,7 +2202,7 @@ class WatcherCase(unittest.TestCase):
         """The defect: `pass_count == 0 && pending_count == 0` is exactly `no
         check ever reported`, and CLEAN is what used to let it read as green."""
         rc, out, _ = self.run_watcher(
-            self._unchecked(), env={"PR_SENTINEL_TIMEOUT": "3"})
+            self._unchecked(), env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertNotIn("EVENT: ready", out)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
@@ -2113,7 +2210,7 @@ class WatcherCase(unittest.TestCase):
     def test_timeout_names_the_withheld_ready(self):
         """Timing out inside the grace must still say why nothing fired."""
         _, out, _ = self.run_watcher(
-            self._unchecked(), env={"PR_SENTINEL_TIMEOUT": "3"})
+            self._unchecked(), env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertIn("No check ever reported on its head", out)
 
     def test_unchecked_event_after_the_grace(self):
@@ -2174,7 +2271,7 @@ class WatcherCase(unittest.TestCase):
         _, out, _ = self.run_watcher(
             self._unchecked(),
             env={"PR_SENTINEL_UNCHECKED_GRACE": "soon",
-                 "PR_SENTINEL_TIMEOUT": "3"})
+                 "PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
         self.assertNotIn("EVENT: unchecked", out)
 
@@ -2183,7 +2280,7 @@ class WatcherCase(unittest.TestCase):
             self._unchecked(),
             env={"PR_SENTINEL_WATCH_UNTIL": "closed",
                  "PR_SENTINEL_UNCHECKED_GRACE": "0",
-                 "PR_SENTINEL_TIMEOUT": "3"})
+                 "PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertIn("PR-SENTINEL EVENT: unchecked_watching", out)
         self.assertNotIn("PR-SENTINEL EVENT: unchecked\n", out)
         # Non-terminal: the watch runs on to its budget.
@@ -2195,7 +2292,7 @@ class WatcherCase(unittest.TestCase):
             self._unchecked(),
             env={"PR_SENTINEL_WATCH_UNTIL": "closed",
                  "PR_SENTINEL_UNCHECKED_GRACE": "0",
-                 "PR_SENTINEL_TIMEOUT": "4"})
+                 "PR_SENTINEL_TIMEOUT": "4"}, virtual_clock=True)
         self.assertEqual(1, out.count("PR-SENTINEL EVENT: unchecked_watching"))
 
     # -- UNKNOWN merge state (issue #40) -------------------------------------
@@ -2208,7 +2305,7 @@ class WatcherCase(unittest.TestCase):
             "pr_view": "OPEN\tUNKNOWN\tmain\tabc1234def\n",
             "pr_checks": "pass\tbuild\thttps://github.com/o/r/actions/runs/11/job/1\n",
         }
-        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "4"})
+        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "4"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
         self.assertNotIn("EVENT: ready", out)
@@ -2253,7 +2350,7 @@ class WatcherCase(unittest.TestCase):
         }
         rc, out, _ = self.run_watcher(
             files,
-            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "3"},
+            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True,
         )
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
@@ -2295,7 +2392,7 @@ class WatcherCase(unittest.TestCase):
         }
         rc, out, _ = self.run_watcher(
             files,
-            env={"PR_SENTINEL_BLOCKED_POLLS": "3", "PR_SENTINEL_TIMEOUT": "3"},
+            env={"PR_SENTINEL_BLOCKED_POLLS": "3", "PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True,
         )
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
@@ -2314,7 +2411,7 @@ class WatcherCase(unittest.TestCase):
         }
         rc, out, _ = self.run_watcher(
             files,
-            env={"PR_SENTINEL_BLOCKED_POLLS": "2", "PR_SENTINEL_TIMEOUT": "4"},
+            env={"PR_SENTINEL_BLOCKED_POLLS": "2", "PR_SENTINEL_TIMEOUT": "4"}, virtual_clock=True,
         )
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
@@ -2340,7 +2437,7 @@ class WatcherCase(unittest.TestCase):
             self._green_blocked(),
             env={"PR_SENTINEL_WATCH_UNTIL": "closed",
                  "PR_SENTINEL_BLOCKED_POLLS": "1",
-                 "PR_SENTINEL_TIMEOUT": "4"},
+                 "PR_SENTINEL_TIMEOUT": "4"}, virtual_clock=True,
         )
         self.assertEqual(rc, 0)
         self.assertEqual(out.count("PR-SENTINEL EVENT: blocked_watching"), 1)
@@ -2363,7 +2460,7 @@ class WatcherCase(unittest.TestCase):
         elapses. The terminal event is `timeout`, never `ready`."""
         rc, out, _ = self.run_watcher(
             self._green(),
-            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "3"},
+            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True,
         )
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: ready_watching", out)
@@ -2379,7 +2476,7 @@ class WatcherCase(unittest.TestCase):
         (re-reporting is the spin-loop shape this mode exists to avoid)."""
         rc, out, _ = self.run_watcher(
             self._green(),
-            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "4"},
+            env={"PR_SENTINEL_WATCH_UNTIL": "closed", "PR_SENTINEL_TIMEOUT": "4"}, virtual_clock=True,
         )
         self.assertEqual(rc, 0)
         self.assertEqual(out.count("PR-SENTINEL EVENT: ready_watching"), 1)
@@ -2572,7 +2669,7 @@ class WatcherCase(unittest.TestCase):
             "pr_checks": "pass\tlint\thttps://github.com/o/r/actions/runs/11/job/1\n",
             "queue_entry": "true\n",
         }
-        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "3"})
+        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
         self.assertNotIn("EVENT: behind", out)
@@ -2589,7 +2686,7 @@ class WatcherCase(unittest.TestCase):
             "queue_entry.2": "false\n",
             "queue_entry": "true\n",
         }
-        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "4"})
+        rc, out, _ = self.run_watcher(files, env={"PR_SENTINEL_TIMEOUT": "4"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
         self.assertNotIn("EVENT: dequeued", out)
