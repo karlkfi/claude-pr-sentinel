@@ -53,7 +53,9 @@ branches:
   is here; see `pr_sentinel_overlap`. Gated by `PR_SENTINEL_OVERLAP_ENABLED` (default on;
   `0`/`false` disables) and off under `PR_SENTINEL_DISABLE=1`. An open PR the
   create's own `--title` or `--body` says it replaces ("Supersedes #N") is not
-  counted; see `pr_create_replaced`. Unlike the poll
+  counted; see `pr_create_replaced`. One it names there as a planned sibling
+  ("Sibling of #N") is reported instead of denied, and any colliding PR it
+  does not name still denies; see `pr_create_siblings`. Unlike the poll
   deny this one applies to a detached call too — backgrounding a create still
   opens the PR, so it is not the fix here.
 
@@ -314,23 +316,62 @@ def is_pr_create(command, lenient=False):
                for group in tokenize.simple_commands(command, lenient))
 
 
+# The flags `gh pr create` reads a value for, from `gh pr create --help` on gh
+# 2.103.3, `--repo` inherited. Every other flag is a boolean.
+_CREATE_VALUE_LONG = frozenset({
+    '--assignee', '--attach', '--base', '--body', '--body-file', '--head',
+    '--label', '--milestone', '--project', '--recover', '--reviewer',
+    '--template', '--title', '--repo'})
+_CREATE_VALUE_SHORT = frozenset('aBbFHlmprTtR')
+
+
 def _flag_value(group, long, short):
-    """The value of a create's flag, or ''. `pflag` accepts four spellings
-    and `gh` inherits all of them: `--base x`, `--base=x`, `-B x`, `-Bx`."""
+    """The value `gh` gives a create's flag, or ''.
+
+    Walked the way `pflag` walks it, because the guard must read the title and
+    body the PR will actually carry. Four spellings — `--base x`, `--base=x`,
+    `-B x`, `-Bx` — and short booleans cluster (`-dBx`). A value flag takes the
+    next word whatever it starts with, so `--title -bX` is a title and not a
+    body. A repeated flag keeps its LAST value. `--` ends the flags.
+    """
     rest = _strip_env_prefix(list(group))[1:]
-    for i, arg in enumerate(rest):
-        if arg.startswith(long + '='):
-            return arg[len(long) + 1:]
-        if arg.startswith(short) and not arg.startswith('--') and len(arg) > 2:
-            return arg[2:]
-        if arg in (long, short):
-            nxt = rest[i + 1] if i + 1 < len(rest) else ''
-            return '' if nxt.startswith('-') else nxt
-    return ''
+    value, i = '', 0
+    while i < len(rest):
+        arg, i = rest[i], i + 1
+        if arg == '--':
+            break
+        if arg.startswith('--'):
+            name, eq, inline = arg.partition('=')
+            if name in _CREATE_VALUE_LONG and not eq and i < len(rest):
+                inline, i = rest[i], i + 1
+            if name == long:
+                value = inline
+        elif arg.startswith('-') and len(arg) > 1:
+            for j, ch in enumerate(arg[1:], 1):
+                if ch not in _CREATE_VALUE_SHORT:
+                    if arg[j + 1:j + 2] == '=':
+                        break                # `-d=true`: the boolean's value
+                    continue                 # a boolean, or one gh refuses
+                inline = arg[j + 1:]
+                if inline.startswith('='):
+                    inline = inline[1:]      # `-b=x`, as pflag reads it
+                elif not inline and i < len(rest):
+                    inline, i = rest[i], i + 1
+                if '-' + ch == short:
+                    value = inline
+                break
+    return value
+
+
+def _ref_value(value):
+    """A flag value as a ref name, or ''. `gh` takes `--base --draft` as the
+    base "--draft", which no branch is called and which git would read as an
+    option, so a dash-leading value names nothing here."""
+    return '' if value.startswith('-') else value
 
 
 def _pr_create_base(group):
-    return _flag_value(group, '--base', '-B')
+    return _ref_value(_flag_value(group, '--base', '-B'))
 
 
 def pr_create_base(command, lenient=False):
@@ -353,7 +394,7 @@ def pr_create_base(command, lenient=False):
 def _pr_create_head(group):
     """The `--head` this create declares, or ''. A fork's `owner:branch` is cut
     to the branch, the part that can name a ref here."""
-    return _flag_value(group, '--head', '-H').rsplit(':', 1)[-1]
+    return _ref_value(_flag_value(group, '--head', '-H').rsplit(':', 1)[-1])
 
 
 # "Replaces #1, #2 and #3", "Supersedes #9", "Closes #4". The PR numbers are
@@ -366,13 +407,52 @@ _CLAUSE_END_RE = re.compile(r'[.;!?](?:\s|$)')
 _PR_REF_RE = re.compile(r'(?<![\w/])#([0-9]+)\b')
 
 
-def replaced_prs(text):
-    """The PR numbers `text` says it replaces, supersedes or closes."""
+# "Sibling of #2294", "Siblings of #2294 and #2295". Deliberately not a word
+# `_REPLACES_RE` reads: a sibling stays open, and a reviewer closes what a PR
+# says it supersedes.
+_SIBLING_RE = re.compile(r'\bsiblings?\s+of\b([^\n]*)', re.IGNORECASE)
+
+
+def _named_prs(pattern, text):
     numbers = set()
-    for m in _REPLACES_RE.finditer(text or ''):
+    for m in pattern.finditer(text or ''):
         clause = _CLAUSE_END_RE.split(m.group(1), 1)[0]
         numbers.update(int(n) for n in _PR_REF_RE.findall(clause))
     return numbers
+
+
+def replaced_prs(text):
+    """The PR numbers `text` says it replaces, supersedes or closes."""
+    return _named_prs(_REPLACES_RE, text)
+
+
+def sibling_prs(text):
+    """The PR numbers `text` names as siblings ("Sibling of #N")."""
+    return _named_prs(_SIBLING_RE, text)
+
+
+def _create_text_prs(command, parse, lenient):
+    """`parse` over a `gh pr create`'s own `--title` and `--body`."""
+    for group in tokenize.simple_commands(command, lenient):
+        if _is_gh_pr_create(group):
+            return (parse(_flag_value(group, '--title', '-t'))
+                    | parse(_flag_value(group, '--body', '-b')))
+    return set()
+
+
+def pr_create_siblings(command, lenient=False):
+    """The open PRs a `gh pr create` names, in its own `--title` or `--body`,
+    as planned siblings: parallel work split on purpose, to merge in sequence.
+
+    A collision with a named sibling is reported rather than denied, so the
+    claim costs what "Supersedes" costs — a statement the reviewer reads in the
+    PR — without the reviewer closing anything on it. The deny names the PR it
+    collides with, so a session can learn the number there and write the line;
+    the report is what keeps that case in front of the session and the PR body
+    in front of the reviewer. Read from the same text, and only that text, as
+    `pr_create_replaced`.
+    """
+    return _create_text_prs(command, sibling_prs, lenient)
 
 
 def pr_create_replaced(command, lenient=False):
@@ -388,11 +468,7 @@ def pr_create_replaced(command, lenient=False):
     not open, and nothing is read from GitHub — the replaced PR's own text is
     as closed a channel here as everywhere else.
     """
-    for group in tokenize.simple_commands(command, lenient):
-        if _is_gh_pr_create(group):
-            return (replaced_prs(_flag_value(group, '--title', '-t'))
-                    | replaced_prs(_flag_value(group, '--body', '-b')))
-    return set()
+    return _create_text_prs(command, replaced_prs, lenient)
 
 
 def pr_create_repo(command, lenient=False):
@@ -482,17 +558,24 @@ def pr_create_cwd(cwd, command, lenient=False):
 
 
 def create_overlaps(cwd, command, lenient=False):
-    """The overlap hits that decide about this create: the PRs it collides
-    with, less any it says it replaces, and none at all on path-only ones."""
+    """(deny, siblings): the overlap hits that decide about this create.
+
+    `deny` is the PRs it collides with that it names neither as replaced nor
+    as a sibling; `siblings` the ones it names as siblings, which are reported
+    instead. Each is `overlap.deciding`'s, so neither rests on path-only
+    entries alone, and a replaced PR is in neither."""
     cwd = pr_create_cwd(cwd, command, lenient)
     if cwd is None:
-        return []                        # somewhere the command alone can't name
+        return [], []                    # somewhere the command alone can't name
     hits = overlap.overlapping_prs(cwd,
                                    pr_create_base(command, lenient),
                                    pr_create_head(command, lenient),
                                    pr_create_repo(command, lenient))
     replaced = pr_create_replaced(command, lenient)
-    return overlap.deciding([hit for hit in hits if hit[0] not in replaced])
+    siblings = pr_create_siblings(command, lenient)
+    hits = [hit for hit in hits if hit[0] not in replaced]
+    return (overlap.deciding([hit for hit in hits if hit[0] not in siblings]),
+            overlap.deciding([hit for hit in hits if hit[0] in siblings]))
 
 
 # `gh` in command position: at the start, after whitespace or a shell operator,
@@ -602,6 +685,13 @@ def build_allow_reason():
     )
 
 
+def emit_context(text):
+    """Say `text` to the session without deciding anything; nothing if empty."""
+    if text:
+        print(json.dumps({'hookSpecificOutput': {
+            'hookEventName': 'PreToolUse', 'additionalContext': text}}))
+
+
 def run(data):
     """Decide the PreToolUse verdict for `data`, and print it if there is one.
 
@@ -660,14 +750,19 @@ def run(data):
     # unlike a foreground poll it is not the fix. The probes fail silent, so a
     # machine with no `gh`, no credentials, or a base ref that won't resolve
     # yields no hits and the create proceeds.
+    report = ''
     if overlap.enabled() and not overridden and is_pr_create(command):
-        hits = create_overlaps(data.get('cwd'), command)
+        hits, siblings = create_overlaps(data.get('cwd'), command)
         if hits:
             print(json.dumps({'hookSpecificOutput': {
                 'hookEventName': 'PreToolUse',
                 'permissionDecision': 'deny',
                 'permissionDecisionReason': overlap.build_reason(hits)}}))
             return
+        # Held to the end rather than printed here: a poll chained after the
+        # create must still be denied, and the hook prints one verdict.
+        if siblings:
+            report = overlap.build_sibling_report(siblings)
     # A create the strict parse cannot lex — an apostrophe in its body is
     # enough — is one this side must not deny on. The lenient parse may still
     # find it, and then the check runs and REPORTS, so a defer here is no
@@ -675,16 +770,15 @@ def run(data):
     # set: the create takes the normal permission flow either way.
     elif (overlap.enabled() and not overridden
           and is_pr_create(command, lenient=True)):
-        print(json.dumps({'hookSpecificOutput': {
-            'hookEventName': 'PreToolUse',
-            'additionalContext': overlap.build_report(
-                create_overlaps(data.get('cwd'), command, lenient=True))}}))
+        hits, siblings = create_overlaps(data.get('cwd'), command, lenient=True)
+        emit_context(overlap.build_report(overlap.deciding(hits + siblings)))
         return
 
     # A detached call can't block the session or burn idle tokens, so the harm
     # the deny names doesn't apply. Checked after the auto-allow, which the
     # watcher's own (backgrounded) launch still needs.
     if tool_name == 'Monitor' or is_backgrounded(tool_input):
+        emit_context(report)
         return
 
     if overridden:
@@ -692,6 +786,7 @@ def run(data):
 
     shape = classify_poll(command)
     if shape is None:
+        emit_context(report)
         return  # not a recognised foreground poll: defer (never deny unsure)
 
     print(json.dumps({'hookSpecificOutput': {

@@ -628,6 +628,15 @@ def entries(prs):
             for number, paths, basis in prs]
 
 
+# The escapes read the create's own text and no file, and a session that writes
+# its body to a file would otherwise put the line where nothing reads it.
+NAMED_IN_TITLE = (
+    'A "Supersedes #N" or "Sibling of #N" line is read from the command\'s own '
+    '--title or --body only: a --body-file is not read, so with a body file '
+    'put the line in --title.'
+)
+
+
 def build_report(prs):
     """What the guard says, without denying, about a create only the lenient
     parse could read. `prs` is what the check found, possibly nothing — both
@@ -643,7 +652,8 @@ def build_report(prs):
         f'leniently, {found}\n'
         f'Nothing was refused, so a PR_SENTINEL_OVERRIDE prefix on this '
         f'command changes nothing. A body written to a file in an earlier, '
-        f'separate Bash call, then passed as --body-file, lets the check decide.'
+        f'separate Bash call, then passed as --body-file, lets the check decide. '
+        f'{NAMED_IN_TITLE}'
     )
 
 
@@ -673,11 +683,37 @@ def build_reason(prs):
         f'or narrow it to what does not overlap.\n'
         f'If this PR replaces that one, say so in the create\'s own --title or '
         f'--body ("Supersedes #{first}") and re-run; a PR named that way is '
-        f'not counted. A --body-file is not read. The reviewer will close #{first} '
-        f'on that word, so name only a PR this one really replaces.\n'
+        f'not counted. The reviewer will close #{first} on that word, so name '
+        f'only a PR this one really replaces.\n'
+        f'If the two are planned siblings — work split on purpose, to merge in '
+        f'sequence — say that the same way ("Sibling of #{first}") and re-run; '
+        f'a named sibling is reported rather than refused, and the claim sits '
+        f'where the reviewer reads it. This refusal is not evidence that you '
+        f'planned it, so name only a PR you did.\n'
+        f'{NAMED_IN_TITLE}\n'
         f'If the overlap is otherwise known and deliberate, re-run with an inline '
         f'PR_SENTINEL_OVERRIDE=<reason> prefix on the command itself '
         f'(PR_SENTINEL_OVERRIDE="why this once" gh pr create …).\n'
         f'Set PR_SENTINEL_OVERLAP_ENABLED=false to turn this check off, or '
         f'name the paths every branch edits in PR_SENTINEL_OVERLAP_IGNORE.'
+    )
+
+
+def build_sibling_report(prs):
+    """What the guard says, without denying, about a create whose own
+    `--title` or `--body` names every PR it collides with as a sibling.
+
+    A report rather than silence, because the collision is still real: the
+    sibling that merges second goes CONFLICTING, and the deny's number may be
+    where the session learned the sibling existed at all."""
+    return (
+        f'pr-sentinel: this `gh pr create` collides with an open PR its own '
+        f'--title or --body names as a sibling, so the overlap check reports '
+        f'rather than denies: {"; ".join(entries(prs))}.\n'
+        f'Whichever lands later will conflict and needs the base merged in; '
+        f'read the diff (`gh pr diff {prs[0][0]}`) so that heal is expected '
+        f'rather than a surprise.\n'
+        f'If this overlap was not planned — the number came from a refusal — '
+        f'the sibling line is false: take it out, and fold this branch into '
+        f'that one or narrow it instead.'
     )

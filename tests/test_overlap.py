@@ -1352,8 +1352,12 @@ class DeclaredBase(unittest.TestCase):
     def test_no_base_declared(self):
         self.assertEqual(self.base("gh pr create --fill"), "")
 
-    def test_a_dangling_base_takes_no_value(self):
+    def test_a_dash_leading_base_names_no_ref(self):
+        """`gh` reads this as the base "--draft" (a value flag takes the next
+        word, measured on gh 2.103.3), but no branch is called that and git
+        would read it as an option, so nothing is declared."""
         self.assertEqual(self.base("gh pr create --base --draft"), "")
+        self.assertEqual(guard.pr_create_head("gh pr create --head -x"), "")
 
     def test_a_base_on_another_command_is_not_borrowed(self):
         """`--base` belongs to the create that matched, not to whatever else is
@@ -1633,6 +1637,173 @@ class ReplacedPrs(unittest.TestCase):
         reason = self.decision("gh pr create --fill")["permissionDecisionReason"]
         self.assertIn('("Supersedes #7")', reason)
         self.assertIn("--body-file is not read", reason)
+
+
+class SiblingPrs(unittest.TestCase):
+    """A create whose own title or body names a colliding open PR as a planned
+    sibling gets a report for that PR instead of a deny, and is still denied
+    over every colliding PR it does not name.
+
+    The measured case it replays: one backlog row split into four PRs that each
+    edited the same four docs, every pair conflicting. The first opened; the
+    other three were denied over it, the classifier refused the override
+    prefix as a safety bypass, and each create waited on a hand approval. Two
+    siblings stand in for the three here, numbered as in that batch."""
+
+    DOCS = ("docs/operations/upgrade.md", "docs/releases/v2.0.0.md",
+            "docs/queue/Q1322.md", "docs/plan/security-audit-2026-11.md")
+
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+        self.s = Scenario(tmp, {d: numbered(40) for d in self.DOCS},
+                          {d: numbered(40, 20, "PART 3") for d in self.DOCS})
+        prs = []
+        for number, part in ((2294, "PART 1"), (2295, "PART 2")):
+            branch = "w%d" % number
+            self.s.branch_off(branch, {d: numbered(40, 20, part)
+                                       for d in self.DOCS})
+            prs.append((number, branch, list(self.DOCS), self.s.oid(branch)))
+            self.s.fixture("pr_diff.%d" % number,
+                           self.diff(self.s.oid("main"), self.s.oid(branch)))
+        self.s.pr_list(prs)
+
+    def diff(self, old, new):
+        return subprocess.run(
+            ("git", "-C", str(self.s.root), "diff", "--no-color", old, new),
+            capture_output=True, text=True, check=True).stdout
+
+    def decision(self, command, background=False):
+        out = self.s.guard(command, background=background)
+        self.assertNotEqual(out, "", GUARD_SILENT)
+        return json.loads(out)["hookSpecificOutput"]
+
+    def denied(self, command):
+        hso = self.decision(command)
+        self.assertEqual(hso.get("permissionDecision"), "deny", hso)
+        return hso["permissionDecisionReason"]
+
+    def reported(self, command, background=False):
+        hso = self.decision(command, background)
+        self.assertNotIn("permissionDecision", hso, "a report must not decide")
+        return hso["additionalContext"]
+
+    def test_the_parse(self):
+        cases = {
+            "Sibling of #2294": {2294},
+            "sibling of #2294": {2294},
+            "Siblings of #2294 and #2295; merge in order": {2294, 2295},
+            "Sibling of #2294. See #2295": {2294},
+            "Sibling of o/r#5 and x#6": set(),
+            "Supersedes #7": set(),
+            "See #5": set(),
+            "": set(),
+        }
+        for text, want in cases.items():
+            self.assertEqual(guard.sibling_prs(text), want, text)
+
+    def test_sibling_is_not_a_replacement(self):
+        """The reviewer closes what a PR says it replaces, so the sibling word
+        must never be read as that."""
+        self.assertEqual(guard.replaced_prs("Sibling of #2294"), set())
+
+    def test_title_and_body_in_every_spelling(self):
+        for cmd in ('gh pr create --title "Sibling of #7" --body x',
+                    'gh pr create -t x -b "Sibling of #7"',
+                    'gh pr create --body="Sibling of #7" --fill',
+                    'gh pr create --title "Sibling of #7" --body-file b.md'):
+            self.assertEqual(guard.pr_create_siblings(cmd), {7}, cmd)
+
+    def test_only_the_text_gh_publishes_is_read(self):
+        """The report rests on the line reaching the PR, so the guard must
+        read the title and body `gh` will send. `gh` keeps a repeated flag's
+        LAST value, and a value flag takes the next word even when it starts
+        with a dash — both measured on gh 2.103.3 (`--limit 2 --limit 5` lists
+        five; `--json -bx` is refused as the field "-bx")."""
+        cases = {
+            'gh pr create --body "Sibling of #7" --body real': set(),
+            'gh pr create --body real --body "Sibling of #7"': {7},
+            'gh pr create -t "Sibling of #7" --title real --body x': set(),
+            'gh pr create --body real --title "-bSibling of #7"': set(),
+            'gh pr create --label -b --body "Sibling of #7"': {7},
+            'gh pr create -db "Sibling of #7"': {7},
+            'gh pr create -b="Sibling of #7"': {7},
+            'gh pr create -- --body "Sibling of #7"': set(),
+        }
+        for cmd, want in cases.items():
+            self.assertEqual(guard.pr_create_siblings(cmd), want, cmd)
+        self.assertEqual(guard.pr_create_replaced(
+            'gh pr create --body "Supersedes #7" --body real'), set())
+
+    def test_a_shadowed_sibling_line_still_denies(self):
+        """End to end: the disclosure is overwritten before the PR opens, so
+        the collision is refused as though nothing were named."""
+        self.denied('gh pr create --title t --body "Sibling of #2294 and '
+                    '#2295" --body "real text"')
+        self.denied('gh pr create --body "real text" '
+                    '--title "-bSibling of #2294 and #2295"')
+
+    def test_a_body_file_and_text_outside_the_create_are_not_read(self):
+        for cmd in ('gh pr create --title t --body-file "Sibling of #7.md"',
+                    'git commit -m "Sibling of #7" && gh pr create --fill'):
+            self.assertEqual(guard.pr_create_siblings(cmd), set(), cmd)
+
+    def test_the_replay_naming_every_sibling_is_reported(self):
+        """Control first: unnamed, the same create is denied on a trial merge
+        that conflicts, so the report after it is the escape and not a probe
+        that failed."""
+        reason = self.denied("gh pr create --fill")
+        self.assertIn("#2294 (", reason)
+        self.assertIn("a trial merge conflicts", reason)
+        text = self.reported(
+            'gh pr create --title "docs: Q1322 part 3" '
+            '--body "Sibling of #2294 and #2295; merge after them."')
+        self.assertTrue(text.startswith("pr-sentinel: "))
+        for number in (2294, 2295):
+            self.assertIn("#%d (" % number, text)
+        for doc in self.DOCS:
+            self.assertIn(doc, text)
+        self.assertIn("gh pr diff 2294", text)
+
+    def test_an_unnamed_colliding_pr_still_denies(self):
+        """The loosened default's boundary: naming one sibling buys nothing
+        over the other, and the deny lists only the PR left unnamed."""
+        reason = self.denied(
+            'gh pr create --title t --body "Sibling of #2294."')
+        self.assertIn("#2295 (", reason)
+        self.assertNotIn("#2294 (", reason)
+        self.assertIn("gh pr diff 2295", reason)
+
+    def test_a_sibling_named_only_in_a_body_file_still_denies(self):
+        """What the three measured workers did. The file is not opened, so
+        the line has to move into --title to count."""
+        self.denied('gh pr create --title t --body-file "Sibling of #2294.md"')
+        self.reported('gh pr create --title "Sibling of #2294 and #2295" '
+                      '--body-file body.md')
+
+    def test_a_backgrounded_sibling_create_is_still_reported(self):
+        self.reported('gh pr create --title "Sibling of #2294 and #2295" '
+                      '--body x', background=True)
+
+    def test_a_poll_chained_after_it_is_still_denied(self):
+        """The report waits for the poll classifier rather than returning
+        ahead of it."""
+        reason = self.denied('gh pr create --title "Sibling of #2294 and '
+                             '#2295" --body x && gh run watch 5')
+        self.assertIn("pr-sentinel-watch.sh", reason)
+
+    def test_the_deny_names_the_route_and_where_to_write_it(self):
+        reason = self.denied("gh pr create --fill")
+        self.assertIn('("Sibling of #2294")', reason)
+        self.assertIn("--body-file is not read", reason)
+        self.assertIn("put the line in --title", reason)
+
+    def test_the_unlexable_report_points_at_the_title(self):
+        """The Q62 report recommends --body-file, which no escape reads, so it
+        must say where the line goes instead."""
+        text = self.reported("cat > body.md <<EOF\nit's part 3\nEOF\n"
+                             "gh pr create --title t --body-file body.md")
+        self.assertIn("put the line in --title", text)
 
 
 class DeclaredHead(unittest.TestCase):
