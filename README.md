@@ -85,6 +85,9 @@ Unlike the advisory nudge, a deny is *enforced* — the command never runs.
 | `gh pr create` with edits within six lines of an open PR's but an unchanged line apart, whose head is not in this clone | allow (git merges that, so the range result predicts a clean merge) |
 | `gh pr create` with edits within six lines of an open PR's that merge clean | allow (proximity was only the suspicion, and the trial merge settled it) |
 | `gh pr create` whose own `--title` or `--body` says it replaces the overlapping PR (`Replaces #N`, `Supersedes #N`, `Closes #N`) | allow — that PR is not counted; any open PR it does not name still denies |
+| `gh pr create` whose own `--title` or `--body` names the overlapping PR as a planned sibling (`Sibling of #N`) | allow, with a **report** naming that PR and its paths; any colliding open PR it does not name still denies |
+| `gh pr create` whose text only mentions a sibling — `(not a sibling of #N)`, `which was a sibling of #N` | **deny** — the phrase counts only where it opens a line or the title, after an optional bullet, or just inside `(` or `[` |
+| the same `Sibling of #N` written only in a `--body-file` | **deny** — the file is not opened, so the line has to go in `--title` or `--body` |
 | `gh pr create` sharing a *file* with an open PR, but edits 7+ lines apart | allow (a shared file is not a finding — the comparison is line ranges) |
 | `gh pr create` sharing a file with an open PR whose diff could not be fetched (the fetch failed, or three were already fetched) | allow — a shared path alone never denies; it is listed, marked not counted, only in a denial another PR justifies |
 | a command that shlex cannot lex — a heredoc body holding an apostrophe — with a `gh pr create` on a line of its own | allow, with a **report** — the overlap check runs on a line-by-line parse and says what it found, colliding PR or none, but never denies on a parse it could not make whole |
@@ -185,7 +188,16 @@ Only the command's own text is read: a `--body-file` is not opened, and nothing 
 The statement lands in the PR body, where the reviewer reads it and closes #N on it, which is why it suffices where a hidden prefix should not.
 Bot-authored PRs get no other treatment: a session redoing an open Dependabot bump by accident is exactly the duplicate the check exists for.
 
-`PR_SENTINEL_OVERRIDE=<reason>` allows one create whose overlap you already know about and that replaces nothing — a fix that an open PR will later be rebased over, say.
+**A PR that names a colliding one as its planned sibling is reported, not denied.** A batch that splits one item into parallel PRs knowing they conflict, to merge them in sequence, collides by design, and the override it used to need was refused by auto mode's classifier, so each create waited on a human.
+When a line of the create's own `--body` opens with `Sibling of #N` (or `Siblings of #N and #M`, after an optional `-`, `*`, `+` or task box), or its `--title` carries `(sibling of #N)`, the collision with #N is reported to the session — the PR, its paths, and that whichever lands later will need the base merged in — and nothing is refused.
+The phrase counts only in those positions, so `not a sibling of #N` names nothing, and the numbers it names are the `#N` joined by `,` or `and` straight after it: `Sibling of #5, also fixes #6` names #5 alone.
+Every colliding open PR it does not name still denies, and a `--body-file` is not opened, so a session writing its body to a file puts the phrase in `--title`.
+What the anchor cannot see is read: the phrase inside a code block, and a contradiction later on the same line.
+The trade-off is deliberate: the denial names #N, so a session that never knew #N existed can learn the number there and write the line.
+The line then sits in the PR body, where the reviewer reads it, and the report tells the session to take it out if the overlap was not planned.
+A sibling stays open, which is why the word is not `Supersedes`.
+
+`PR_SENTINEL_OVERRIDE=<reason>` allows one create whose overlap you already know about and that names nothing — a fix that an open PR will later be rebased over, say.
 
 **The Stop hook** is the backstop that makes the advisory nudge reliable.
 When the session tries to end its turn with an unwatched open PR, it **blocks the stop once per pull request** — and never twice inside one stop-chain — nudging the session to launch the watcher before stopping:

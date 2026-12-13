@@ -53,11 +53,11 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
 - That field list is the whole of it.
   The check **never** requests the PR body, review comments, issue comments, or even the PR **title** — a title is written by its author, and the denial message goes straight into your session's context.
   A denial names the PR **number** and the shared **paths** from your own diff, nothing else.
-- It reads the create's own `--title` and `--body` from the command string for a `Replaces #N` / `Supersedes #N` / `Closes #N` naming an open PR this one replaces, and leaves that PR out of the comparison.
+- It reads the create's own `--title` and `--body` from the command string for a `Replaces #N` / `Supersedes #N` / `Closes #N` naming an open PR this one replaces, which it leaves out of the comparison, and for a `Sibling of #N`, which it reports rather than denies.
   That is text you are about to publish, read from the command and nowhere else: a `--body-file` is not opened.
 - Every probe **fails silent**: no `gh`, no credentials, an unresolvable base ref, or a slow call costs a missed catch, never a blocked command.
   Set `PR_SENTINEL_OVERLAP_ENABLED=false` to switch the check — and its two queries — off entirely.
-- Writes nothing to disk apart from those unreferenced git objects, and emits only its allow/deny decision to standard output.
+- Writes nothing to disk apart from those unreferenced git objects, and emits only its allow/deny decision, or a report that decides nothing, to standard output.
 
 ## The watcher (`scripts/pr-sentinel-watch.sh`)
 
