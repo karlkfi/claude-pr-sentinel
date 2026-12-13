@@ -830,10 +830,13 @@ Four things it reports, and how to read them:
 - **Foreground launches** — a watcher that was not backgrounded pinned the main thread.
   That is the anti-pattern the plugin exists to replace, so any non-zero count is worth chasing back to the session that did it.
 - **Guard decisions** — what the [PreToolUse guard](#what-it-does) did, split by the branch that fired: `auto-allow` for the plugin's own watcher launch, and `poll`, `duplicate` or `overlap` for a deny.
+  Two rows are reports rather than decisions — the overlap check speaking without refusing anything: `lenient` for a `gh pr create` only the lenient parse could read, and `sibling` for a create whose own title or body names the PR it collides with as a sibling.
+  `sibling` is a check loosened on the session's own word, so its count is the one that says how often that word is being used.
   Underneath it is the count of inline `PR_SENTINEL_OVERRIDE=` prefixes, which is the number the guard cannot report on itself — an override makes it defer, and a defer is silence, so the count is read off the commands sessions ran.
   Read it against the denies: an override tally near the deny count means the escape hatch is doing the guard's job.
   It falls for two different reasons, though, and they read alike: sessions reaching for the hatch less often, and the guard no longer firing where it should not have.
   Recognising a stacked create was the second kind — a three-PR stack used to spend one override per PR.
+  An override on a create only the lenient parse reads is counted apart, as `lenient-create`: the guard reports on that create and never denied it, so those overrides are left over from when it said nothing, not a deny routed around.
 
 Nudges that name no PR number (a branch push where the hook could not resolve one) are counted separately and left out of the follow-through rate, rather than scored as unanswered.
 
