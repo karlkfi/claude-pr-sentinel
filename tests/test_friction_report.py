@@ -86,12 +86,19 @@ REPORT_BUILDERS = {
 }
 
 
-def guard_report_builders():
-    """Every overlap builder whose text the guard emits as a report: passed
-    straight to `emit_context`, or held in `report` until the guard emits it."""
+def guard_report_sites():
+    """What the guard passes to `emit_context`, and what it assigns to the
+    `report` it holds for a later `emit_context`: one source string each."""
     text = GUARD.read_text(encoding="utf-8")
-    return set(re.findall(
-        r"(?:emit_context\(|report = )overlap\.(\w+)\(", text))
+    calls = re.findall(r"(?<!def )\bemit_context\((.*)\)", text)
+    held = re.findall(r"\breport = ([^#\n]*)", text)
+    return [c.strip() for c in calls], [h.strip() for h in held]
+
+
+def report_builder(source):
+    """The overlap builder `source` calls, or None for anything else."""
+    m = re.match(r"overlap\.(\w+)\(", source)
+    return m.group(1) if m else None
 
 
 def guard_reason_builders():
@@ -895,10 +902,22 @@ class TestGuardContract(unittest.TestCase):
 
     def test_report_categories_cover_every_report(self):
         """A new report the guard emits must be classified here, or it reads as
-        'other' — before Q70 it read as nothing at all, a silent defer."""
-        named = guard_report_builders()
-        self.assertTrue(named, "no report call sites found — the signature "
-                               "regex has drifted from the guard")
+        'other' — before Q70 it read as nothing at all, a silent defer. Every
+        `emit_context` argument must be `report` or a classified builder, and
+        every `report` assignment empty or a classified builder, so a report
+        reaching `emit_context` through any other name fails here."""
+        calls, held = guard_report_sites()
+        self.assertTrue(calls and held, "no report call sites found — the "
+                                        "signature regex has drifted")
+        named = set()
+        for source in calls + held:
+            if source in ("report", "''"):
+                continue
+            name = report_builder(source)
+            self.assertIn(name, REPORT_BUILDERS,
+                          "the guard reports %s, which this test does not "
+                          "classify" % source)
+            named.add(name)
         self.assertEqual(named, set(REPORT_BUILDERS))
         for name, (expected, build) in REPORT_BUILDERS.items():
             for text in build():
