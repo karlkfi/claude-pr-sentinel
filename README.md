@@ -835,7 +835,7 @@ Nudges that name no PR number (a branch push where the hook could not resolve on
 Every count above is found by matching text some other component writes, so a count that drops to zero can mean nothing happened or that the text changed and the match stopped finding it.
 Two **near miss** rows tell those apart.
 Under the watcher events, a near miss is an event header with no readable `PR:` line under it.
-It is never zero in practice, because a partial read of a report leaves its header beside a later field, so compare it against an earlier run rather than reading it alone.
+It is never zero in practice, mostly because a partial read of a report leaves its header beside a later field and sometimes because a doc quotes one, so compare it against an earlier run rather than reading it alone.
 Under the guard decisions, a near miss is an error carrying `pr-sentinel: refusing` that no deny was read from, and a non-zero count there usually means the deny matcher needs updating.
 The watcher-events section is printed whenever a watcher was launched, even at zero, so a missing section is never what tells you events stopped.
 

@@ -62,8 +62,9 @@ record carrying the signal that the anchor refused — and the event section is
 printed at zero whenever there were launches, rather than dropped:
 
   event    a line that is a whole ``PR-SENTINEL EVENT: <name>`` header with no
-           readable ``PR:`` line under it. Not zero in a healthy corpus: a
-           filtered read of a report leaves its header beside a later field.
+           readable ``PR:`` line under it. Not zero in a healthy corpus,
+           mostly because a filtered read of a report leaves its header beside
+           a later field, and also because a doc can quote a header.
            This report's ``--since all`` over 3812 local transcripts read 281
            on 2026-12-13, against 218 on 2026-11-25, so read it against a
            baseline rather than a threshold.
@@ -672,11 +673,16 @@ def collect(paths, cutoff, repo):
         found = scan(path)
         kept = {k: [i for i in found[k] if keep(i, cutoff, repo)]
                 for k in found}
-        if not any(kept.values()):
+        # A near miss is counted but is not activity, so a transcript holding
+        # nothing else is not a session — usually a doc quoting a header. It
+        # still adds its near misses: a matcher that drifted completely leaves
+        # every transcript in exactly that state.
+        out['near_events'] += kept['near_events']
+        out['near_denies'] += kept['near_denies']
+        if not any(v for k, v in kept.items() if not k.startswith('near_')):
             continue
         out['sessions'] += 1
-        for key in ('nudges', 'launches', 'events', 'decisions', 'overrides',
-                    'near_events', 'near_denies'):
+        for key in ('nudges', 'launches', 'events', 'decisions', 'overrides'):
             out[key] += kept[key]
         out['stop_blocks'] += sum(s['n'] for s in kept['stop_blocks'])
 
@@ -835,7 +841,7 @@ def print_text(r, top):
         print("  %5d  %-18s an event header with no readable `PR:` line"
               % (r['events_near_miss'], 'near miss'))
         print("         under it, not counted — compare against a baseline, as")
-        print("         a filtered read of a report also leaves one")
+        print("         a filtered read or a quoted header also leaves one")
         print()
     if r['events']:
         print("By kind:")

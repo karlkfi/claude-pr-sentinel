@@ -561,6 +561,13 @@ class TestNearMisses(TranscriptCase):
         self.assertEqual((0, 1), (r["events_total"], r["events_near_miss"]))
         self.assertRegex(self.text(), r"\n\s+1  near miss\s+an event header")
 
+    def test_a_transcript_holding_only_a_near_miss_is_not_a_session(self):
+        """A doc quoting a header is not activity."""
+        self.write([rec_result("PR-SENTINEL EVENT: ready\n```")])
+        self.write([rec_launch(PR_41_URL)])
+        r = self.report()
+        self.assertEqual((1, 1), (r["sessions"], r["events_near_miss"]))
+
     def test_a_header_at_end_of_output_is_a_near_miss(self):
         self.write([rec_result("PR-SENTINEL EVENT: conflict")])
         self.assertEqual(1, self.report()["events_near_miss"])
