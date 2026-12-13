@@ -138,9 +138,11 @@ A failure that survives absorption gets one more question: is the base branch al
 A `check_failure` report tells the session to fix the failure here, and for an inherited failure that instruction is not just wrong but expensive — every session touching a file the gate covers gets the same report, each writes the same fix, and one of them then takes a rebase conflict.
 So when **every** surviving failure belongs to a workflow whose latest completed run on the base also failed, the watcher reports a non-terminal **`base_failure`** notice and keeps polling instead of exiting.
 
-The lookup is scoped to the **workflow** (`repos/<o>/<r>/actions/workflows/<id>/ runs?branch=<base>&status=completed&per_page=1`, the workflow id read from the run the failing check already links to), never to the base branch's newest run.
+The lookup is scoped to the **workflow** (`repos/<o>/<r>/actions/workflows/<id>/ runs?branch=<base>&event=push&status=completed&per_page=1`, the workflow id read from the run the failing check already links to), never to the base branch's newest run.
 A path-gated workflow only runs when its paths change, so the base tip and that workflow's last run can be many commits apart, and reading the tip yields a stale green from before the breakage or a stale red long after the fix.
 A run exists only where the paths matched, so the workflow-scoped query self-corrects.
+It takes `push` runs only, because GitHub's `branch` filter matches a run's `head_branch`, and a fork's pull request from its own same-named branch has that `head_branch` too: without the filter, a fork's red run reads as the base's and suppresses this PR's own wake.
+Measured 2026-12-13 on the public `cli/cli`, the last 100 completed `trunk` runs of `go.yml`, `lint.yml` and `codeql.yml` held 3, 1 and 1 fork pull-request runs, and every other run was `push` except `codeql.yml`'s 8 `schedule` runs; so the cost is that a base verdict taken only on a schedule or by hand is not read, which leaves the wake as `check_failure`.
 The report identifies the base run by its workflow **`.path`** and never `.name` or `.display_title`, which a `run-name:` expression can interpolate a commit message or PR title into — human-writable text this plugin does not ingest.
 
 Workflow scoping fixes the staleness a path filter causes.
@@ -191,7 +193,7 @@ That is why the real boundary stays where it belongs: **a human reviews and merg
 
 These are the point of the plugin, not a footnote.
 
-1. **Never ingest the human/attacker-writable channels.** The watcher queries **only** GitHub-controlled check metadata, mergeable state, and merge-queue membership (`gh pr view --json state,mergeStateStatus,baseRefName,headRefOid,url`, `gh pr checks`, a workflow run's `conclusion` / `workflow_id`, the base branch's latest run of that workflow (`conclusion`, `id`, `head_sha`, `path`), a GraphQL `mergeQueueEntry` read, and — only when reporting `dequeued` — the actor's type and login on the PR's latest `REMOVED_FROM_MERGE_QUEUE_EVENT`, never that event's free-form `reason`).
+1. **Never ingest the human/attacker-writable channels.** The watcher queries **only** GitHub-controlled check metadata, mergeable state, and merge-queue membership (`gh pr view --json state,mergeStateStatus,baseRefName,headRefOid,url`, `gh pr checks`, a workflow run's `conclusion` / `workflow_id`, the base branch's latest push run of that workflow (`conclusion`, `id`, `head_sha`, `path`), a GraphQL `mergeQueueEntry` read, and — only when reporting `dequeued` — the actor's type and login on the PR's latest `REMOVED_FROM_MERGE_QUEUE_EVENT`, never that event's free-form `reason`).
    It never requests, and never parses, the PR **body**, PR **review comments**, or **issue comments** — the exact channel the built-in autofix trigger uses (#66097).
    The only free-form text it surfaces is the session's **own** CI log excerpts, handled as semi-untrusted data as above.
 

@@ -580,10 +580,10 @@ fmt_age() {
 # conclusions count as red is the caller's decision, not this function's.
 #
 # Scoped to the WORKFLOW, never "the base branch's newest run": a path-gated
-# workflow only runs when its paths change, so the base tip and this workflow's
-# last run can be many commits apart, and reading the tip gives a stale green
-# from before the breakage or a stale red long after the fix landed. A run
-# exists only where the paths matched, so a workflow-scoped query self-corrects.
+# workflow runs only when its paths change, so the base tip and its last run can
+# be many commits apart, and a workflow-scoped query self-corrects. And to `push`
+# runs: `branch=` matches a run's head_branch, so a fork's PR from its own
+# same-named branch would otherwise read as a run on the base.
 #
 # Reads `.path` (the workflow file) and never `.name`/`.display_title`: a
 # `run-name:` expression can interpolate a commit message into those, which is
@@ -591,7 +591,7 @@ fmt_age() {
 base_run_state() {
 	local repo="$1" wf="$2" out conclusion run_id sha file age
 	out=$(gh api \
-		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&status=completed&per_page=1" \
+		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&event=push&status=completed&per_page=1" \
 		-q '.workflow_runs[] | [.conclusion, (.id|tostring), .head_sha, .path, ((now - (.created_at|fromdateiso8601))|floor|tostring)] | @tsv' \
 		2>/dev/null || true)
 	[[ -z "$out" ]] && return 1
@@ -615,15 +615,15 @@ base_run_state() {
 # seconds. Returns 1 when the base has no green run of that workflow, or the
 # response is unreadable — the caller then paces on check age alone.
 #
-# Scoped to the WORKFLOW for the reason base_run_state is, and to `success`
-# because a cancelled or failed run stopped early: its wall time says nothing
-# about how long a passing run takes. jq subtracts the two timestamps inside the
+# Scoped to the workflow's `push` runs for the reasons base_run_state is, and to
+# `success` because a cancelled or failed run stopped early: its wall time says
+# nothing about how long a passing run takes. jq subtracts the two timestamps inside the
 # projection, so no date(1) dialect is involved and no timestamp reaches the
 # watcher — only the difference.
 base_run_duration() {
 	local repo="$1" wf="$2" out
 	out=$(gh api \
-		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&status=success&per_page=1" \
+		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&event=push&status=success&per_page=1" \
 		-q '.workflow_runs[] | ((.updated_at | fromdateiso8601) - (.run_started_at | fromdateiso8601))' \
 		2>/dev/null || true)
 	[[ "$out" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -780,8 +780,8 @@ run_verdict() {
 # no run settles it.
 #
 # The run AT the merge base is read first. A path-filtered workflow skips most
-# commits, so failing that, it walks the base's recent completed runs of the
-# workflow, newest first, and takes the first red-or-green one this head has
+# commits, so failing that, it walks the base's recent completed push runs of
+# the workflow, newest first, and takes the first red-or-green one this head has
 # behind it: the nearest earlier base run the branch actually contains. The walk
 # is capped at FORK_WALK_COMPARES compares, so a head far behind a busy base
 # comes back unsettled rather than costing a call per run.
@@ -790,7 +790,7 @@ fork_point_state() {
 	local repo="$1" wf="$2" mb="$3" out conclusion run_id sha file verdict
 	local rc compares=0
 	out=$(gh api \
-		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&status=completed&head_sha=${mb}&per_page=1" \
+		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&event=push&status=completed&head_sha=${mb}&per_page=1" \
 		-q '.workflow_runs[] | [.conclusion, (.id|tostring), .head_sha, .path] | @tsv' \
 		2>/dev/null || true)
 	if [[ -n "$out" ]]; then
@@ -803,7 +803,7 @@ fork_point_state() {
 		fi
 	fi
 	out=$(gh api \
-		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&status=completed&per_page=20" \
+		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&event=push&status=completed&per_page=20" \
 		-q '.workflow_runs[] | [.conclusion, (.id|tostring), .head_sha, .path] | @tsv' \
 		2>/dev/null || true)
 	while IFS=$'\t' read -r conclusion run_id sha file; do

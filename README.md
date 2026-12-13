@@ -603,7 +603,9 @@ When the base clears while the check is still red here, the next poll wakes you 
 Five details do the work:
 
 - **The lookup is scoped to the workflow, never to the base branch's newest run.** A path-gated workflow only runs when its paths change, so the tip of `main` and that workflow's last run can be many commits apart — reading the tip gives you a stale green from before the breakage or a stale red long after the fix.
-  `…/actions/workflows/<id>/runs?branch=<base>` self-corrects, because a run exists only where the paths matched.
+  `…/actions/workflows/<id>/runs?branch=<base>&event=push` self-corrects, because a run exists only where the paths matched.
+  It reads only `push` runs because `branch=` matches a run's head branch: a fork's pull request from its own `main` would otherwise read as a run on `main`, and its failure as the base's.
+  A workflow the base runs only on a schedule or by hand therefore has no base run to compare against, and its failures wake you as `check_failure`.
 - **All-or-nothing, like the `continue-on-error` absorption above.** One failure the base doesn't share is yours, and that mixed case still wakes you with the full failed list — plus the members of it the comparison had already found red on the base, so you aren't left to work out which are yours:
 
   ```
