@@ -834,7 +834,10 @@ class WatcherCase(unittest.TestCase):
         files["base_run.99.unfiltered"] = (
             "failure\t31274900001\tf0f0f0f0deadbeef"
             "\t.github/workflows/doc-links.yml\t60\n")
-        rc, out, _ = self.run_watcher(files)
+        # A short virtual budget, so the defect (a base_failure notice, which
+        # never exits) fails the assertion rather than the harness cap.
+        rc, out, _ = self.run_watcher(
+            files, env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: check_failure", out)
         self.assertNotIn("EVENT: base_failure", out)
