@@ -2660,6 +2660,17 @@ class WatcherCase(unittest.TestCase):
         self.assertIn("PR-SENTINEL EVENT: closed", out)
         self.assertNotIn("EVENT: dequeued", out)
 
+    def test_the_report_names_the_pr_by_its_url(self):
+        """Q34: a bare number resolves against whatever directory the watcher
+        started in, so echoing the argument back hides a watch on the wrong
+        repository. The report names the URL GitHub returned instead."""
+        files = {
+            "pr_view": "MERGED\tUNKNOWN\tmain\tabc123\thttps://github.com/o/r/pull/123\n",
+        }
+        rc, out, _ = self.run_watcher(files, pr="123")
+        self.assertEqual(rc, 0)
+        self.assertIn("PR-SENTINEL EVENT: closed\nPR: https://github.com/o/r/pull/123\n", out)
+
     def test_queued_pr_suspends_branch_state_events(self):
         """A queued PR whose base has advanced reads BEHIND, but the `behind`
         remedy is a push, and any push to a queued PR evicts it — the watcher
@@ -2868,6 +2879,8 @@ class WatcherCase(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: error", out)
         self.assertIn("not resolvable", out)
+        # No read succeeded, so the argument is all the report can name.
+        self.assertIn("PR-SENTINEL EVENT: error\nPR: 123\n", out)
 
     def test_transient_failure_recovers_no_error(self):
         """A few transient gh failures (auth healthy, PR resolvable) must NOT

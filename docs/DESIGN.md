@@ -120,7 +120,7 @@ The first line is a stable, greppable marker so the report is transcript-parseab
 PR-SENTINEL EVENT: check_failure
 ```
 
-followed by human/agent-readable fields (PR number, state, `mergeStateStatus`, the head commit `Head SHA:`, the failing check names) and a recommended next action.
+followed by human/agent-readable fields (the PR's URL as GitHub reports it, falling back to the launch argument only before the first successful read, state, `mergeStateStatus`, the head commit `Head SHA:`, the failing check names) and a recommended next action.
 `Head SHA:` sits in the header, above the CI-log excerpt, so the Stop hook can trust it (see the dampening note below) — a copy planted inside the excerpt cannot be mistaken for it.
 Every report carries it, not just `check_failure`, for two separate reasons.
 Dampening needs it on the events whose next action is "push": without it two `conflict` reports are byte-identical whether the base moved or the session is mid-gate on a heal it already committed.

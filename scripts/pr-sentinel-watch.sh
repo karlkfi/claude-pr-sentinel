@@ -991,7 +991,7 @@ emit_framed_log() {
 
 report_header() {
 	echo "PR-SENTINEL EVENT: $1"
-	echo "PR: ${PR}"
+	echo "PR: ${PR_URL:-$PR}"
 }
 
 # What the base comparison did, on a report that is WAKING the session rather
