@@ -2699,6 +2699,17 @@ class WatcherCase(unittest.TestCase):
         self.assertIn("PR-SENTINEL EVENT: closed", out)
         self.assertNotIn("EVENT: dequeued", out)
 
+    def test_the_report_names_the_pr_by_its_url(self):
+        """Q34: a bare number resolves against whatever directory the watcher
+        started in, so echoing the argument back hides a watch on the wrong
+        repository. The report names the URL GitHub returned instead."""
+        files = {
+            "pr_view": "MERGED\tUNKNOWN\tmain\tabc123\thttps://github.com/o/r/pull/123\n",
+        }
+        rc, out, _ = self.run_watcher(files, pr="123")
+        self.assertEqual(rc, 0)
+        self.assertIn("PR-SENTINEL EVENT: closed\nPR: https://github.com/o/r/pull/123\n", out)
+
     def test_queued_pr_suspends_branch_state_events(self):
         """A queued PR whose base has advanced reads BEHIND, but the `behind`
         remedy is a push, and any push to a queued PR evicts it — the watcher
@@ -2907,6 +2918,33 @@ class WatcherCase(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: error", out)
         self.assertIn("not resolvable", out)
+        # No read succeeded, so the argument is all the report can name.
+        self.assertIn("PR-SENTINEL EVENT: error\nPR: 123\n", out)
+
+    def test_an_early_error_names_nothing_from_the_environment(self):
+        """Before the first read, the fields `gh pr view` fills must be empty,
+        not whatever the caller exported: an inherited PR_URL would name
+        another PR, and an inherited HEAD_SHA a head nobody read."""
+        gh = textwrap.dedent(
+            """\
+            #!/usr/bin/env bash
+            set -u
+            case "${1:-}:${2:-}" in
+              auth:status) exit 0 ;;
+              pr:view) echo "GraphQL: Could not resolve to a PullRequest with the number 123." >&2; exit 1 ;;
+              *) exit 0 ;;
+            esac
+            """
+        )
+        rc, out, _ = self._run_with_gh(gh, env={
+            "PR_SENTINEL_GH_RETRY_HORIZON": "60",
+            "PR_URL": "https://github.com/someone/else/pull/9",
+            "HEAD_SHA": "feedface"})
+        self.assertEqual(rc, 0)
+        self.assertIn("PR-SENTINEL EVENT: error\nPR: 123\n", out)
+        self.assertNotIn("someone/else", out)
+        self.assertNotIn("feedface", out)
+        self.assertIn("Head SHA: none read", out)
 
     def test_transient_failure_recovers_no_error(self):
         """A few transient gh failures (auth healthy, PR resolvable) must NOT

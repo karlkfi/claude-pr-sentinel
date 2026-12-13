@@ -286,6 +286,8 @@ It respects `stop_hook_active` so it blocks once and then lets the stop proceed.
 | checks still pending | *(keep polling, paced by how long they've been running)* | — |
 
 Every event report starts with a stable `PR-SENTINEL EVENT: <type>` line, so it's greppable in the transcript.
+The `PR:` line under it is the pull request's full URL, read from GitHub, whatever form the watcher was launched with: a bare number resolves against the directory the watcher started in, so the URL is what shows a watch on the wrong repository.
+An `error` before the first successful read can only repeat the argument it was given.
 Every report names the head commit (`Head SHA:`), so it dates itself — a **ready** from a watcher armed before your last push is otherwise byte-identical to one that covers it, and a **conflict** re-reported while your local gate runs is byte-identical to one the base branch just caused.
 That field is also what the Stop hook dampens on.
 **error** is the one exception: the query that would have named the head is what failed, so it names the last head it read and marks that reading as not current, or says none was ever read.
@@ -574,7 +576,7 @@ When the head keeps carrying none for `PR_SENTINEL_UNCHECKED_GRACE` seconds (def
 
 ```
 PR-SENTINEL EVENT: unchecked
-PR: 35
+PR: https://github.com/owner/repo/pull/35
 State: OPEN
 mergeStateStatus: CLEAN
 Head SHA: 57afcb3119fb3ca495be5fb36c202502a1302a5c

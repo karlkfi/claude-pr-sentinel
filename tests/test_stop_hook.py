@@ -1589,6 +1589,19 @@ class NeedsWatcherLogic(unittest.TestCase):
         self.assertEqual(hook.prs_needing_watcher("/no/such/transcript.jsonl"), set())
 
 
+    def test_a_report_naming_the_pr_by_url_still_concludes_it(self):
+        # Q34: the report's `PR:` line is the PR's URL, while the launch named
+        # a bare number. The hook credits a report to the PR its LAUNCH named,
+        # never to the line, so the two forms cannot split one PR into two.
+        self.assertEqual(needs([
+            *created_pr(42),
+            *launch_watcher(42, "toolu_w"),
+            task_notification("toolu_w", outfile=OUTFILE),
+            read_file(OUTFILE, "PR-SENTINEL EVENT: ready\n"
+                               "PR: https://github.com/o/r/pull/42\nState: OPEN\n"),
+        ]), set())
+
+
 class StopHookEndToEnd(unittest.TestCase):
     def run_hook(self, stdin_obj, transcript_entries=None, env=None):
         scen = tempfile.mkdtemp(prefix="pr-sentinel-stop-test-")

@@ -286,9 +286,9 @@ PRIOR_REPORT_AGE=""
 # owner / repo / number for the GraphQL queue query, parsed once from the PR
 # URL that `gh pr view` returns (the watcher's own PR argument may be a bare
 # number, which GraphQL cannot address).
-QUEUE_OWNER=""
-QUEUE_REPO=""
-QUEUE_NUM=""
+QUEUE_OWNER="" QUEUE_REPO="" QUEUE_NUM=""
+# What `gh pr view` fills, empty until a read succeeds: never the environment's.
+STATE="" MERGE="" BASE="" HEAD_SHA="" PR_URL="" IS_DRAFT=""
 
 # Set by auth_definitely_broken to whether the last `gh auth status` probe
 # failed at all — including ambiguously. One failure proves nothing, but a probe
@@ -996,7 +996,7 @@ emit_framed_log() {
 
 report_header() {
 	echo "PR-SENTINEL EVENT: $1"
-	echo "PR: ${PR}"
+	echo "PR: ${PR_URL:-$PR}"
 }
 
 # What the base comparison did, on a report that is WAKING the session rather
