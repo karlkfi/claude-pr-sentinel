@@ -51,6 +51,15 @@ distinct runs. The body includes the ``PR:`` line, so one PR reported both as a
 number and as a URL counts twice: a watcher echoes one form for its whole life,
 so two forms are two launches.
 
+A transcript can hold the same record twice, and a forked session's transcript
+starts with a copy of its parent's records, each keeping its ``uuid``. Every
+count skips a ``uuid`` already seen anywhere in the run, before the record is
+dispatched, so a fork does not re-count its parent's nudges, launches, events
+and decisions. Follow-through is the exception: it is joined per transcript over
+every nudge and launch that transcript holds, copies included, and a nudge copied
+into a fork scores once with the original — see ``collect``. That keeps it
+independent of the order the transcripts are walked in.
+
 Records are read by ``type``. The ``api-request-blob`` records that newer
 transcripts hold repeat tool results without a ``timestamp``, so reading them
 would count each repeat and get it past ``--since``; nothing here does.
@@ -536,13 +545,20 @@ def stop_block_count(rec):
     return sum(1 for e in errors if isinstance(e, str) and STOP_BLOCK.match(e))
 
 
-def scan(path):
+def scan(path, seen_uuids=None):
     """Read one transcript and return its nudges, launches, events, Stop
     blocks, guard decisions and overrides, keyed by name.
 
     Reports are deduplicated within the file: a session that reads a watcher's
     output more than once records the same bytes each time.
+
+    A record whose `uuid` is already in `seen_uuids` is a repeat — a copy in
+    this file, or a fork's copy of its parent's. Its nudges and launches are
+    still returned, marked `dup`, for the follow-through join; nothing else in
+    it is read.
     """
+    if seen_uuids is None:
+        seen_uuids = set()
     out = {'nudges': [], 'launches': [], 'events': [], 'stop_blocks': [],
            'decisions': [], 'overrides': [], 'near_events': [],
            'near_denies': []}
@@ -567,12 +583,17 @@ def scan(path):
                 continue
             rtype = rec.get('type')
             ts, cwd = parse_ts(rec), rec.get('cwd') or ''
+            uuid = rec.get('uuid')
+            dup = bool(uuid) and uuid in seen_uuids
+            if uuid:
+                seen_uuids.add(uuid)
 
             if rtype == 'attachment':
                 decision = guard_decision(rec)
                 if decision is not None:
-                    decision.update({'ts': ts, 'cwd': cwd})
-                    out['decisions'].append(decision)
+                    if not dup:
+                        decision.update({'ts': ts, 'cwd': cwd})
+                        out['decisions'].append(decision)
                     continue
                 ctx = nudge_context(rec)
                 if ctx is None:
@@ -582,6 +603,7 @@ def scan(path):
                 out['nudges'].append({
                     'kind': 'create' if NUDGE_CREATE.match(ctx) else 'push',
                     'pr': target_pr(target),
+                    'uuid': uuid, 'dup': dup,
                     'ts': ts, 'cwd': cwd,
                 })
             elif rtype == 'assistant':
@@ -596,7 +618,7 @@ def scan(path):
                     monitor = b['name'] == 'Monitor'
                     if b.get('id'):
                         commands[b['id']] = command
-                    if inline_override(command):
+                    if not dup and inline_override(command):
                         out['overrides'].append({
                             'command': command,
                             'branch': override_branch(
@@ -611,8 +633,11 @@ def scan(path):
                         'pr': target_pr(target),
                         'background': monitor
                             or bool(inp.get('run_in_background')),
+                        'dup': dup,
                         'ts': ts, 'cwd': cwd,
                     })
+            elif dup:
+                continue
             elif rtype == 'user':
                 for b in blocks(rec):
                     if not (isinstance(b, dict)
@@ -662,17 +687,50 @@ def keep(item, cutoff, repo):
 
 
 def collect(paths, cutoff, repo):
-    """Per-file scan, filtered. Follow-through is computed per file, because a
-    nudge is answered by a launch in the session that received it."""
+    """Per-file scan, filtered, with a repeated `uuid` skipped across the run.
+
+    Follow-through is joined per (file, PR): a nudge naming a PR is answered if
+    that file ever launched a watcher on it. The join reads every nudge and
+    launch the file holds, repeats included, and the pairs sharing a nudge's
+    `uuid` — a fork and the parent it copied — are scored as one, answered if
+    any of them is. A run-wide skip alone would keep each copy in whichever file
+    the walk reached first, splitting a fork's own launch from the nudge it
+    answered. A nudge whose PR the hook could not resolve is counted apart
+    rather than scored, since nothing ties it to a particular launch.
+    """
     out = {'nudges': [], 'launches': [], 'events': [], 'decisions': [],
            'overrides': [], 'near_events': [], 'near_denies': [],
            'stop_blocks': 0,
            'sessions': 0, 'answered': 0, 'unanswered': 0, 'unresolved': 0,
            'repos': collections.Counter()}
+    seen_uuids = set()
+    # (file, PR) -> answered, and the union-find that merges pairs sharing a
+    # nudge uuid.
+    pairs, parent, by_uuid = {}, {}, {}
+
+    def root(node):
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
     for path in paths:
-        found = scan(path)
+        found = scan(path, seen_uuids)
         kept = {k: [i for i in found[k] if keep(i, cutoff, repo)]
                 for k in found}
+        launched = set(l['pr'] for l in kept['launches'] if l['pr'])
+        for n in kept['nudges']:
+            if not n['pr']:
+                continue
+            node = (path, n['pr'])
+            if node not in pairs:
+                pairs[node] = n['pr'] in launched
+                parent[node] = node
+            if n['uuid']:
+                other = by_uuid.setdefault(n['uuid'], node)
+                parent[root(other)] = root(node)
+
+        kept = {k: [i for i in v if not i.get('dup')] for k, v in kept.items()}
         # A near miss is counted but is not activity, so a transcript holding
         # nothing else is not a session — usually a doc quoting a header. It
         # still adds its near misses: a matcher that drifted completely leaves
@@ -685,18 +743,15 @@ def collect(paths, cutoff, repo):
         for key in ('nudges', 'launches', 'events', 'decisions', 'overrides'):
             out[key] += kept[key]
         out['stop_blocks'] += sum(s['n'] for s in kept['stop_blocks'])
-
-        # Follow-through, per (session, PR): a nudge naming a PR is answered if
-        # this session ever launched a watcher on that PR. A nudge whose PR the
-        # hook could not resolve is counted apart rather than scored, since
-        # nothing ties it to a particular launch.
-        launched = set(l['pr'] for l in kept['launches'] if l['pr'])
-        nudged = set(n['pr'] for n in kept['nudges'] if n['pr'])
         out['unresolved'] += sum(1 for n in kept['nudges'] if not n['pr'])
-        out['answered'] += len(nudged & launched)
-        out['unanswered'] += len(nudged - launched)
         for item in kept['events']:
             out['repos'][repo_name(item.get('cwd') or '')] += 1
+
+    units = collections.defaultdict(bool)
+    for node, answered in pairs.items():
+        units[root(node)] |= answered
+    out['answered'] = sum(1 for a in units.values() if a)
+    out['unanswered'] = len(units) - out['answered']
     return out
 
 
