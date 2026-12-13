@@ -659,6 +659,8 @@ def build_reason(shape):
         f'push to main — run a bounded watch as a background task '
         f'(run_in_background: true):\n'
         f'    timeout <seconds> gh run watch <run-id> --exit-status\n'
+        f'or, with no run id yet, a bounded loop:\n'
+        f"    timeout <seconds> bash -c '<loop>'\n"
         f'or give a polling loop to the Monitor tool, bounded by its '
         f'timeout_ms; only a foreground call is denied.\n'
         f'If you genuinely need this one command, re-run it with an inline '

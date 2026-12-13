@@ -444,6 +444,7 @@ class GuardEndToEnd(unittest.TestCase):
         # unbounded watch or a poll loop in the background too.
         self.assertIn("timeout <seconds> gh run watch <run-id> --exit-status",
                       reason)
+        self.assertIn("timeout <seconds> bash -c '<loop>'", reason)
         self.assertIn("Monitor", reason)
         self.assertNotIn("re-run this same command", reason)
 

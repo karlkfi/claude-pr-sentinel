@@ -104,7 +104,8 @@ The deny is a hard **deny**, not an `ask` — even in `bypassPermissions` mode �
 Prefix the command with `PR_SENTINEL_OVERRIDE=<reason>` to allow one legitimate poll (see [Configuration](#configuration)).
 
 It reaches only as far as the harm it names — blocking the session and burning idle tokens.
-A call submitted with `run_in_background` does neither, so it is never denied; **for a workflow run with no PR to watch** — a tag-triggered release build, say — backgrounding the command is the answer, and the deny message points there.
+A call submitted with `run_in_background` does neither, so it is never denied, and neither is a `Monitor` script.
+**For a workflow run with no PR to watch** — a tag-triggered release build, say — the deny names a bounded background wait, `timeout <seconds> gh run watch <run-id> --exit-status` or `timeout <seconds> bash -c '<loop>'`, because foreground-guard refuses an unbounded watch or loop in the background too.
 A poll loop is denied only when it polls GitHub through `gh`, the plugin's only view of CI; a loop around `curl` against an unrelated host is somebody else's problem.
 
 The watcher-launch **allow** is an explicit decision, not a mere defer: it short-circuits the base Bash permission prompt for the first-party, read-only watcher launch you opted into by installing the plugin.
@@ -863,8 +864,9 @@ This project uses pr-sentinel. After opening a PR or pushing a PR branch:
   goes green, the merge stays blocked, or the PR closes.
 - **For a workflow run with no PR** — a release tag build — there's nothing for
   the watcher to attach to. Run
-  `timeout <seconds> gh run watch <run-id> --exit-status` as a background task
-  instead, or give a polling loop to the Monitor tool; neither is refused.
+  `timeout <seconds> gh run watch <run-id> --exit-status` (or, before the run
+  exists, `timeout <seconds> bash -c '<loop>'`) as a background task instead,
+  or give a polling loop to the Monitor tool; none of these is refused.
 - **When it wakes you**, act on the single reported event, push, and relaunch
   the watcher. Heal conflicts the way the report says: by default, **rebase onto
   the base** (`git rebase origin/<base>`, then `git push --force-with-lease`);
