@@ -696,6 +696,37 @@ class TestRepeatedRecords(TranscriptCase):
             with self.subTest(reverse=reverse):
                 self.assertEqual(1, self.collect(reverse)["events_total"])
 
+    def test_a_fork_rereading_before_its_copy_counts_it_once_either_way(self):
+        """The same, with the fork's own read ahead of the copy: a skip that
+        still feeds the fork's body dedup counts two in one order and one in
+        the other, which is what the corpus showed."""
+        text = report_text("ready", PR_41_URL)
+        self.write([with_uuid(rec_result(text), "u-parent-read")])
+        self.write([with_uuid(rec_result(numbered(text)), "u-fork-read"),
+                    with_uuid(rec_result(text), "u-parent-read")])
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.assertEqual(1, self.collect(reverse)["events_total"])
+
+    def test_two_reports_in_one_record_are_two_events(self):
+        """A notice and the final event share an output file, so one tool
+        result carries both under one uuid."""
+        text = (report_text("ready_watching", "41") + "\n"
+                + report_text("conflict", "41"))
+        self.write([with_uuid(rec_result(text), "u-both")])
+        self.write([with_uuid(rec_result(text), "u-both")])
+        r = self.report()
+        self.assertEqual({"ready_watching": 1, "conflict": 1},
+                         dict(r["events"]))
+
+    def test_two_sessions_reading_one_report_count_twice(self):
+        """No uuid links them, so each session's read is its own event."""
+        text = report_text("ready", PR_41_URL)
+        self.write([with_uuid(rec_result(text), "u-a"),
+                    with_uuid(rec_result(text), "u-a2")])
+        self.write([with_uuid(rec_result(text), "u-b")])
+        self.assertEqual(2, self.report()["events_total"])
+
     def test_a_fork_repeating_a_copied_deny_counts_it_once_either_way(self):
         reason = hook_error(guard.build_reason("gh_run_watch"))
         call = rec_bash("gh run watch 1", background=False)
