@@ -513,12 +513,15 @@ class WatcherCase(unittest.TestCase):
         """Q58's second bound. On the virtual clock a watch makes a fixed
         number of polls, so load stretches the gaps and never the count; the
         cap fires on a stall, not on a total. Each `gh` call here costs a real
-        0.3s against a 2s cap, and the whole watch runs well past 2s."""
+        0.8s against a 4s cap, and the whole watch runs well past 4s. The gap
+        between the two is the margin for the watcher's own work between
+        calls, which load stretches too: at 0.3s against 2s it ran out at load
+        average 100."""
         start = time.monotonic()
         rc, out, _ = self.run_watcher(
-            self.POLLING, timeout=2, virtual_clock=True,
-            env={"PR_SENTINEL_TIMEOUT": "6", "GH_STUB_DELAY": "0.3"})
-        self.assertGreater(time.monotonic() - start, 2)
+            self.POLLING, timeout=4, virtual_clock=True,
+            env={"PR_SENTINEL_TIMEOUT": "4", "GH_STUB_DELAY": "0.8"})
+        self.assertGreater(time.monotonic() - start, 4)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
 
