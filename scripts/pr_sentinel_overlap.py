@@ -633,7 +633,7 @@ def entries(prs):
 NAMED_IN_TITLE = (
     'A "Supersedes #N" or "Sibling of #N" line is read from the command\'s own '
     '--title or --body only: a --body-file is not read, so with a body file '
-    'put the line in --title.'
+    'put the line in --title, as "feat: … (sibling of #N)".'
 )
 
 
@@ -686,8 +686,9 @@ def build_reason(prs):
         f'not counted. The reviewer will close #{first} on that word, so name '
         f'only a PR this one really replaces.\n'
         f'If the two are planned siblings — work split on purpose, to merge in '
-        f'sequence — say that the same way ("Sibling of #{first}") and re-run; '
-        f'a named sibling is reported rather than refused, and the claim sits '
+        f'sequence — say so with a line of --body that opens "Sibling of '
+        f'#{first}", or "(sibling of #{first})" in --title, and re-run; a '
+        f'named sibling is reported rather than refused, and the claim sits '
         f'where the reviewer reads it. This refusal is not evidence that you '
         f'planned it, so name only a PR you did.\n'
         f'{NAMED_IN_TITLE}\n'

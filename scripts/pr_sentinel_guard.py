@@ -407,10 +407,20 @@ _CLAUSE_END_RE = re.compile(r'[.;!?](?:\s|$)')
 _PR_REF_RE = re.compile(r'(?<![\w/])#([0-9]+)\b')
 
 
-# "Sibling of #2294", "Siblings of #2294 and #2295". Deliberately not a word
-# `_REPLACES_RE` reads: a sibling stays open, and a reviewer closes what a PR
-# says it supersedes.
-_SIBLING_RE = re.compile(r'\bsiblings?\s+of\b([^\n]*)', re.IGNORECASE)
+# "Sibling of #2294", "- Siblings of #2294 and #2295", "feat: x (sibling of
+# #2294)". Deliberately not a word `_REPLACES_RE` reads: a sibling stays open,
+# and a reviewer closes what a PR says it supersedes.
+#
+# Anchored, because this one waives a deny: the phrase has to open a line (a
+# list bullet or task box may come first) or follow an opening bracket, so
+# "not a sibling of #5" and "which was a sibling of #5" name nothing. The list
+# is `#N` joined only by `,` / `and`, so "Sibling of #5, also fixes #6" names
+# #5 alone. A contradiction later in the line ("… is wrong") is not seen; it
+# sits in the text the reviewer reads.
+_SIBLING_RE = re.compile(
+    r'(?:^|[(\[])[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?)?siblings?[ \t]+of'
+    r'[ \t]+(#[0-9]+\b(?:[ \t]*(?:,[ \t]*and|,|and)[ \t]*#[0-9]+\b)*)',
+    re.IGNORECASE | re.MULTILINE)
 
 
 def _named_prs(pattern, text):
@@ -428,7 +438,8 @@ def replaced_prs(text):
 
 def sibling_prs(text):
     """The PR numbers `text` names as siblings ("Sibling of #N")."""
-    return _named_prs(_SIBLING_RE, text)
+    return {int(n) for m in _SIBLING_RE.finditer(text or '')
+            for n in re.findall(r'#([0-9]+)', m.group(1))}
 
 
 def _create_text_prs(command, parse, lenient):

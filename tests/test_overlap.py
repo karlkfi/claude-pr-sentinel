@@ -1693,11 +1693,52 @@ class SiblingPrs(unittest.TestCase):
             "Sibling of #2294": {2294},
             "sibling of #2294": {2294},
             "Siblings of #2294 and #2295; merge in order": {2294, 2295},
+            "Siblings of #5, #6, and #7": {5, 6, 7},
             "Sibling of #2294. See #2295": {2294},
+            "intro\n\nSibling of #12\nmore": {12},
+            "feat: x (sibling of #5)": {5},
+            "- Sibling of #5": {5},
+            "* Siblings of #5 and #6": {5, 6},
+            "+ Sibling of #5": {5},
+            "- [ ] Sibling of #5": {5},
+            "- [x] Sibling of #5": {5},
             "Sibling of o/r#5 and x#6": set(),
+            "Sibling of #5x": set(),
             "Supersedes #7": set(),
             "See #5": set(),
             "": set(),
+        }
+        for text, want in cases.items():
+            self.assertEqual(guard.sibling_prs(text), want, text)
+
+    def test_text_that_only_mentions_a_sibling_names_none(self):
+        """The waiver covers a create that NAMES a PR as its sibling, so the
+        phrase must open a line or a bracket. The first two rows are the
+        honest reply to a deny for an overlap that was not planned."""
+        cases = {
+            "feat: x (not a sibling of #5)": set(),
+            "This is NOT a sibling of #5; unrelated.": set(),
+            "Unlike #4, which was a sibling of #5, this stands alone": set(),
+            "Sibling of #5, also fixes #6": {5},
+            "(Sibling of #5, not #6)": {5},
+            "> Sibling of #5": set(),
+            '"Sibling of #5" is the phrase': set(),
+            "Sibling of PR #5": set(),
+            "Sibling of: #5": set(),
+        }
+        for text, want in cases.items():
+            self.assertEqual(guard.sibling_prs(text), want, text)
+
+    def test_what_the_anchor_cannot_see_is_read(self):
+        """Pinned so they read as decisions rather than gaps. A code block is
+        read like prose, and so is a contradiction later on the claim's own
+        line: both sit in the text the reviewer reads, which is the cost of
+        letting the line waive a deny."""
+        cases = {
+            "```\nSibling of #5\n```": {5},
+            "    Sibling of #5": {5},
+            "Sibling of #5 and #6 is wrong": {5, 6},
+            "Not:\nSibling of #5": {5},
         }
         for text, want in cases.items():
             self.assertEqual(guard.sibling_prs(text), want, text)
@@ -1781,6 +1822,12 @@ class SiblingPrs(unittest.TestCase):
         self.reported('gh pr create --title "Sibling of #2294 and #2295" '
                       '--body-file body.md')
 
+    def test_a_title_disowning_the_sibling_still_denies(self):
+        self.denied('gh pr create --title "docs: part 3 (not a sibling of '
+                    '#2294 or #2295)" --body x')
+        self.reported('gh pr create --title "docs: part 3 (siblings of '
+                      '#2294 and #2295)" --body x')
+
     def test_a_backgrounded_sibling_create_is_still_reported(self):
         self.reported('gh pr create --title "Sibling of #2294 and #2295" '
                       '--body x', background=True)
@@ -1794,7 +1841,8 @@ class SiblingPrs(unittest.TestCase):
 
     def test_the_deny_names_the_route_and_where_to_write_it(self):
         reason = self.denied("gh pr create --fill")
-        self.assertIn('("Sibling of #2294")', reason)
+        self.assertIn('opens "Sibling of #2294"', reason)
+        self.assertIn('"(sibling of #2294)" in --title', reason)
         self.assertIn("--body-file is not read", reason)
         self.assertIn("put the line in --title", reason)
 
