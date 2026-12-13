@@ -673,10 +673,40 @@ class TestRepeatedRecords(TranscriptCase):
              r["guard_total"], r["overrides"], r["stop_blocks"]))
         self.assertEqual((1, 1), (r["answered"], r["paired"]))
 
-    def test_a_fork_made_only_of_copies_is_not_a_session(self):
+    def test_a_fork_made_only_of_copies_is_still_a_session(self):
+        """Which of the two holds the first copy depends on the walk, so a
+        count that dropped the all-copies file would drop the parent instead
+        in the other order."""
         self.write(self.parent())
         self.write(self.parent())
-        self.assertEqual(1, self.report()["sessions"])
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.assertEqual(2, self.collect(reverse)["sessions"])
+
+    def test_a_fork_rereading_a_copied_report_counts_it_once_either_way(self):
+        """The fork holds its parent's read of a report and reads the same
+        report again itself, under a new uuid. The skipped copy still enters
+        the fork's body dedup, or the count turns on which file is walked
+        first."""
+        text = report_text("ready", PR_41_URL)
+        self.write([with_uuid(rec_result(text), "u-parent-read")])
+        self.write([with_uuid(rec_result(text), "u-parent-read"),
+                    with_uuid(rec_result(numbered(text)), "u-fork-read")])
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.assertEqual(1, self.collect(reverse)["events_total"])
+
+    def test_a_fork_repeating_a_copied_deny_counts_it_once_either_way(self):
+        reason = hook_error(guard.build_reason("gh_run_watch"))
+        call = rec_bash("gh run watch 1", background=False)
+        self.write([with_uuid(call, "u-call"),
+                    with_uuid(rec_guard_deny(reason), "u-deny")])
+        self.write([with_uuid(call, "u-call"),
+                    with_uuid(rec_guard_deny(reason), "u-deny"),
+                    with_uuid(rec_guard_deny(reason), "u-deny-again")])
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.assertEqual(1, self.collect(reverse)["denies"])
 
     def test_a_record_with_no_uuid_is_never_skipped(self):
         """Older records, and every fixture above this class, carry none."""

@@ -554,8 +554,9 @@ def scan(path, seen_uuids=None):
 
     A record whose `uuid` is already in `seen_uuids` is a repeat — a copy in
     this file, or a fork's copy of its parent's. Its nudges and launches are
-    still returned, marked `dup`, for the follow-through join; nothing else in
-    it is read.
+    still returned, marked `dup`, for the follow-through join, and its report
+    bodies and denies still enter this file's dedup sets, so a later read of
+    the same report in this file is not counted again. Nothing in it is counted.
     """
     if seen_uuids is None:
         seen_uuids = set()
@@ -636,8 +637,6 @@ def scan(path, seen_uuids=None):
                         'dup': dup,
                         'ts': ts, 'cwd': cwd,
                     })
-            elif dup:
-                continue
             elif rtype == 'user':
                 for b in blocks(rec):
                     if not (isinstance(b, dict)
@@ -651,7 +650,9 @@ def scan(path, seen_uuids=None):
                     if (deny or near) and tid not in denied:
                         if tid:
                             denied.add(tid)
-                        if deny:
+                        if dup:
+                            pass
+                        elif deny:
                             deny.update({'ts': ts, 'cwd': cwd})
                             out['decisions'].append(deny)
                         else:
@@ -661,9 +662,11 @@ def scan(path, seen_uuids=None):
                         if key in seen:
                             continue
                         seen.add(key)
+                        if dup:
+                            continue
                         out['events' if pr else 'near_events'].append(
                             {'event': event, 'pr': pr, 'ts': ts, 'cwd': cwd})
-            elif rtype == 'system':
+            elif rtype == 'system' and not dup:
                 n = stop_block_count(rec)
                 if n:
                     out['stop_blocks'].append({'n': n, 'ts': ts, 'cwd': cwd})
@@ -730,16 +733,18 @@ def collect(paths, cutoff, repo):
                 other = by_uuid.setdefault(n['uuid'], node)
                 parent[root(other)] = root(node)
 
-        kept = {k: [i for i in v if not i.get('dup')] for k, v in kept.items()}
         # A near miss is counted but is not activity, so a transcript holding
         # nothing else is not a session — usually a doc quoting a header. It
         # still adds its near misses: a matcher that drifted completely leaves
-        # every transcript in exactly that state.
+        # every transcript in exactly that state. Repeats do count toward the
+        # session, since whether the parent or the fork holds the first copy
+        # depends on the walk.
         out['near_events'] += kept['near_events']
         out['near_denies'] += kept['near_denies']
         if not any(v for k, v in kept.items() if not k.startswith('near_')):
             continue
         out['sessions'] += 1
+        kept = {k: [i for i in v if not i.get('dup')] for k, v in kept.items()}
         for key in ('nudges', 'launches', 'events', 'decisions', 'overrides'):
             out[key] += kept[key]
         out['stop_blocks'] += sum(s['n'] for s in kept['stop_blocks'])
