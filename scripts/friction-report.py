@@ -55,6 +55,23 @@ Records are read by ``type``. The ``api-request-blob`` records that newer
 transcripts hold repeat tool results without a ``timestamp``, so reading them
 would count each repeat and get it past ``--since``; nothing here does.
 
+Every one of those matchers is anchored on text something else writes, so when
+that text moves a matcher reads nothing, and a low count reads exactly like
+quiet. Each anchored count is therefore printed beside its near misses — a
+record carrying the signal that the anchor refused — and the event section is
+printed at zero whenever there were launches, rather than dropped:
+
+  event    a line that is a whole ``PR-SENTINEL EVENT: <name>`` header with no
+           readable ``PR:`` line under it. Not zero in a healthy corpus,
+           mostly because a filtered read of a report leaves its header beside
+           a later field, and also because a doc can quote a header.
+           This report's ``--since all`` over 3812 local transcripts read 281
+           on 2026-12-13, against 218 on 2026-11-25, so read it against a
+           baseline rather than a threshold.
+  deny     an error result carrying ``pr-sentinel: refusing`` that no deny was
+           read from: a new harness prefix, or no call to join it to. 0, beside
+           361 denies, in the same 2026-12-13 reading.
+
 The guard's decisions carry no rate, only counts. foreground-guard's report
 divides its prompts by Bash calls because its decision stream holds nothing but
 prompts; this guard's holds allows too, and it emits nothing at all on a defer,
@@ -211,6 +228,9 @@ OPENER = re.compile(r'\Apr-sentinel:\s')
 # harness put on the tool result.
 DENY_TEXT = re.compile(
     r'\A(?:Error:\s*|PreToolUse:\w+ hook error:\s*)?pr-sentinel:\s')
+# What every deny reason says wherever it sits, so an error result DENY_TEXT
+# refused can still be counted as a near miss.
+REFUSAL = re.compile(r'pr-sentinel: refusing')
 
 # One category per decision branch in pr_sentinel_guard.py, keyed on a stable
 # substring of that branch's own reason builder. The mapping is this report's
@@ -299,24 +319,16 @@ def result_text(block):
     return ''
 
 
-def find_reports(text):
-    """Yield (event, pr, body_hash) for each watcher report in `text`.
-
-    A report is a `PR-SENTINEL EVENT: <name>` line immediately followed by its
-    `PR: <target>` line. Requiring the pair is what separates a real report from
-    the watcher's own source, where the header is `report_header`'s `$1`, and
-    from a test asserting on the string, where the marker sits mid-line inside
-    Python rather than at the start of one.
-    """
+def find_headers(text):
+    """Yield (event, pr, body_hash) for every whole-line event header in `text`,
+    with `pr` None where no readable `PR:` line sits directly under it."""
     lines = [LINE_NO.sub('', l) for l in text.split('\n')]
     for i, line in enumerate(lines):
         m = EVENT_HEADER.match(line)
-        if not m or i + 1 >= len(lines):
+        if not m:
             continue
-        m_pr = EVENT_PR.match(lines[i + 1])
+        m_pr = EVENT_PR.match(lines[i + 1]) if i + 1 < len(lines) else None
         pr = target_pr(m_pr.group(1)) if m_pr else None
-        if pr is None:
-            continue
         body = []
         for j in range(i, min(len(lines), i + REPORT_LINES)):
             if j > i and EVENT_HEADER.match(lines[j]):
@@ -324,6 +336,19 @@ def find_reports(text):
             body.append(lines[j].rstrip())
         digest = hashlib.sha1('\n'.join(body).encode('utf-8')).hexdigest()
         yield m.group(1), pr, digest
+
+
+def find_reports(text):
+    """Yield (event, pr, body_hash) for each watcher report in `text`.
+
+    A report is a `PR-SENTINEL EVENT: <name>` line immediately followed by its
+    `PR: <target>` line. Requiring the pair is what separates a real report from
+    the watcher's own source, where the header is `report_header`'s `$1`, and
+    from a test asserting on the string, where the marker sits mid-line inside
+    Python rather than at the start of one. A header without the pair is a near
+    miss, which `find_headers` also yields.
+    """
+    return (h for h in find_headers(text) if h[1] is not None)
 
 
 def nudge_context(rec):
@@ -519,7 +544,8 @@ def scan(path):
     output more than once records the same bytes each time.
     """
     out = {'nudges': [], 'launches': [], 'events': [], 'stop_blocks': [],
-           'decisions': [], 'overrides': []}
+           'decisions': [], 'overrides': [], 'near_events': [],
+           'near_denies': []}
     seen = set()
     # tool_use_id -> command, for the deny join. A tool_use always precedes its
     # result, so one streaming pass suffices.
@@ -592,18 +618,26 @@ def scan(path):
                     if not (isinstance(b, dict)
                             and b.get('type') == 'tool_result'):
                         continue
+                    text = result_text(b)
+                    tid = b.get('tool_use_id')
                     deny = guard_deny(b, commands)
-                    if deny is not None and b['tool_use_id'] not in denied:
-                        denied.add(b['tool_use_id'])
-                        deny.update({'ts': ts, 'cwd': cwd})
-                        out['decisions'].append(deny)
-                    for event, pr, digest in find_reports(result_text(b)):
+                    near = (deny is None and b.get('is_error')
+                            and REFUSAL.search(text))
+                    if (deny or near) and tid not in denied:
+                        if tid:
+                            denied.add(tid)
+                        if deny:
+                            deny.update({'ts': ts, 'cwd': cwd})
+                            out['decisions'].append(deny)
+                        else:
+                            out['near_denies'].append({'ts': ts, 'cwd': cwd})
+                    for event, pr, digest in find_headers(text):
                         key = (event, pr, digest)
                         if key in seen:
                             continue
                         seen.add(key)
-                        out['events'].append({'event': event, 'pr': pr,
-                                              'ts': ts, 'cwd': cwd})
+                        out['events' if pr else 'near_events'].append(
+                            {'event': event, 'pr': pr, 'ts': ts, 'cwd': cwd})
             elif rtype == 'system':
                 n = stop_block_count(rec)
                 if n:
@@ -631,14 +665,21 @@ def collect(paths, cutoff, repo):
     """Per-file scan, filtered. Follow-through is computed per file, because a
     nudge is answered by a launch in the session that received it."""
     out = {'nudges': [], 'launches': [], 'events': [], 'decisions': [],
-           'overrides': [], 'stop_blocks': 0,
+           'overrides': [], 'near_events': [], 'near_denies': [],
+           'stop_blocks': 0,
            'sessions': 0, 'answered': 0, 'unanswered': 0, 'unresolved': 0,
            'repos': collections.Counter()}
     for path in paths:
         found = scan(path)
         kept = {k: [i for i in found[k] if keep(i, cutoff, repo)]
                 for k in found}
-        if not any(kept.values()):
+        # A near miss is counted but is not activity, so a transcript holding
+        # nothing else is not a session — usually a doc quoting a header. It
+        # still adds its near misses: a matcher that drifted completely leaves
+        # every transcript in exactly that state.
+        out['near_events'] += kept['near_events']
+        out['near_denies'] += kept['near_denies']
+        if not any(v for k, v in kept.items() if not k.startswith('near_')):
             continue
         out['sessions'] += 1
         for key in ('nudges', 'launches', 'events', 'decisions', 'overrides'):
@@ -689,6 +730,7 @@ def build_report(c):
         'stop_blocks': c['stop_blocks'],
         'events': events,
         'events_total': sum(events.values()),
+        'events_near_miss': len(c['near_events']),
         'kinds': kinds,
         'repos': c['repos'],
         'guard_total': len(c['decisions']),
@@ -699,22 +741,26 @@ def build_report(c):
         'override_commands': override_cmds,
         'override_branches': override_branches,
         'denies': verdicts.get('deny', 0),
+        'denies_near_miss': len(c['near_denies']),
     }
 
 
 def print_guard(r, top):
     """The PreToolUse guard's own decisions, and the escape hatch that
     silences them."""
-    if not (r['guard_total'] or r['overrides']):
+    if not (r['guard_total'] or r['overrides'] or r['denies_near_miss']):
         return
-    if r['guard_total']:
-        print("Guard decisions (PreToolUse): %d" % r['guard_total'])
-        for name, n in r['guard_categories'].most_common():
-            print("  %5d  %-11s %s" % (n, name, GUARD_HINT.get(name, '')))
-        for name, n in r['guard_errors'].most_common():
-            print("  %5d  %-11s the hook never ran, so the call went unguarded"
-                  % (n, name))
-        print()
+    print("Guard decisions (PreToolUse): %d" % r['guard_total'])
+    for name, n in r['guard_categories'].most_common():
+        print("  %5d  %-11s %s" % (n, name, GUARD_HINT.get(name, '')))
+    for name, n in r['guard_errors'].most_common():
+        print("  %5d  %-11s the hook never ran, so the call went unguarded"
+              % (n, name))
+    print("  %5d  near miss   a `pr-sentinel: refusing` error no deny was read"
+          % r['denies_near_miss'])
+    print("         from — non-zero is worth reading: the deny matcher may")
+    print("         have drifted, or a test output quoted a reason")
+    print()
 
     # Ratio, not rate: a defer is silence, so there is no denominator to divide
     # by (see the module docstring). Against the denies it does have meaning —
@@ -748,7 +794,8 @@ def print_guard(r, top):
 
 def print_text(r, top):
     if not (r['nudges_total'] or r['launches'] or r['events_total']
-            or r['guard_total'] or r['overrides']):
+            or r['guard_total'] or r['overrides'] or r['events_near_miss']
+            or r['denies_near_miss']):
         print("No pr-sentinel activity found for the given filters.")
         return
     print("pr-sentinel activity across %d session(s)" % r['sessions'])
@@ -783,13 +830,20 @@ def print_text(r, top):
         print("         unwatched PR and the hook had to intervene")
     print()
 
-    if r['events']:
+    # Printed at zero when watchers ran: a dropped section reads as "nothing to
+    # report", which is also what a matcher that stopped matching produces.
+    if r['events'] or r['launches'] or r['events_near_miss']:
         print("Watcher events — what actually woke sessions (%d):"
               % r['events_total'])
         for name, n in r['events'].most_common():
             print("  %5d  %-18s %s" % (n, name,
                                        EVENT_KIND.get(name, 'unknown')))
+        print("  %5d  %-18s an event header with no readable `PR:` line"
+              % (r['events_near_miss'], 'near miss'))
+        print("         under it, not counted — compare against a baseline, as")
+        print("         a filtered read or a quoted header also leaves one")
         print()
+    if r['events']:
         print("By kind:")
         for kind, n in r['kinds'].most_common():
             print("  %5d  %-9s %s" % (n, kind, KIND_HINT.get(kind, '')))
@@ -841,11 +895,13 @@ def main():
             'stop_blocks': report['stop_blocks'],
             'events': dict(report['events']),
             'events_total': report['events_total'],
+            'events_near_miss': report['events_near_miss'],
             'kinds': dict(report['kinds']),
             'guard_total': report['guard_total'],
             'guard_verdicts': dict(report['guard_verdicts']),
             'guard_categories': dict(report['guard_categories']),
             'guard_errors': dict(report['guard_errors']),
+            'denies_near_miss': report['denies_near_miss'],
             'overrides': report['overrides'],
             'override_branches': dict(report['override_branches']),
             'top_overridden_commands':

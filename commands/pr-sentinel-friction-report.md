@@ -26,6 +26,8 @@ Two numbers are worth reading carefully rather than at face value:
 
 - **Foreground launches.** A watcher that was not backgrounded pinned the main thread, which is the anti-pattern the plugin replaces.
   Any non-zero count here is worth chasing to the session that did it.
+- **Near misses.** Each count is found by matching text another component writes, so a zero can be quiet or a match that stopped finding anything.
+  The `near miss` rows count records that carried the signal and were refused: an event header with no readable `PR:` line (never zero, so compare against an earlier run), and a `pr-sentinel: refusing` error no deny was read from (non-zero usually means the deny matcher needs updating).
 - **Nudges naming no PR number.** These are branch pushes where the hook could not resolve a PR, so they are reported apart and left out of the follow-through rate — they are not unanswered nudges.
 
 The default window is 7 days. pr-sentinel activity is bursty, so pass `--since 30d` or `--since all` if the window comes back thin.
