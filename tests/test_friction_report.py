@@ -739,6 +739,22 @@ class TestRepeatedRecords(TranscriptCase):
             with self.subTest(reverse=reverse):
                 self.assertEqual(1, self.collect(reverse)["denies"])
 
+    def test_a_filter_keeps_the_copy_it_matches_either_way(self):
+        """A fork that cd'd into a subdirectory writes that cwd on its copy, so
+        --repo naming the subdirectory matches only the copy. Claiming the uuid
+        before the filter let the parent's filtered-out record shadow it."""
+        sub = CWD + "/sub"
+        self.write([with_uuid(rec_nudge(NUDGE_CREATE), "u-nudge")])
+        self.write([with_uuid(rec_nudge(NUDGE_CREATE, cwd=sub), "u-nudge"),
+                    with_uuid(rec_launch(PR_41_URL, cwd=sub), "u-launch")])
+        paths = sorted(str(p) for p in self.root.glob("**/*.jsonl"))
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                r = fr.build_report(fr.collect(
+                    paths[::-1] if reverse else paths, None, "demo-repo/sub"))
+                self.assertEqual((1, 1, 1), (r["nudges_total"],
+                                             r["launches"], r["answered"]))
+
     def test_a_record_with_no_uuid_is_never_skipped(self):
         """Older records, and every fixture above this class, carry none."""
         rec = rec_nudge(NUDGE_CREATE)

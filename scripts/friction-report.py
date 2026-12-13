@@ -547,7 +547,7 @@ def stop_block_count(rec):
     return sum(1 for e in errors if isinstance(e, str) and STOP_BLOCK.match(e))
 
 
-def scan(path, seen_uuids=None):
+def scan(path, seen_uuids=None, admit=None):
     """Read one transcript and return its nudges, launches, events, Stop
     blocks, guard decisions and overrides, keyed by name.
 
@@ -562,6 +562,10 @@ def scan(path, seen_uuids=None):
     once records the same bytes each time, and one deny can be recorded twice.
     `collect` merges them, because a fork can hold both a copy of its
     parent's read of a report and its own re-read of it.
+
+    A record `admit(ts, cwd)` refuses never claims its `uuid`, so the copy a
+    filter keeps is the one counted, whichever file holds it: a fork that
+    `cd`'d records a different `cwd` on its copy of a parent's record.
     """
     if seen_uuids is None:
         seen_uuids = set()
@@ -586,6 +590,8 @@ def scan(path, seen_uuids=None):
             rtype = rec.get('type')
             ts, cwd = parse_ts(rec), rec.get('cwd') or ''
             uuid = rec.get('uuid')
+            if uuid and admit is not None and not admit(ts, cwd):
+                uuid = None   # filtered out below; leaves the uuid unclaimed
             dup = bool(uuid) and uuid in seen_uuids
             if uuid:
                 seen_uuids.add(uuid)
@@ -718,7 +724,8 @@ def collect(paths, cutoff, repo):
         return node
 
     for path in paths:
-        found = scan(path, seen_uuids)
+        found = scan(path, seen_uuids,
+                     lambda ts, cwd: keep({'ts': ts, 'cwd': cwd}, cutoff, repo))
         kept = {k: [i for i in found[k]
                     if keep(i.get('item', i), cutoff, repo)]
                 for k in found}
