@@ -393,17 +393,23 @@ def classify_command(argv, cwd=None):
 
 def detect_action(command, cwd=None):
     """The most relevant action across all simple commands in the string, each
-    classified in the directory the `cd`s before it leave the shell in (Q51)."""
+    classified in the directory the `cd`s before it leave the shell in (Q51).
+    A `cd` in a branch or loop body may not have run, so it leaves the
+    directory unknown, which nudges (Q73)."""
     scoped = _may_scope_a_cd(command)
     action = None
-    for argv in simple_commands(command):
+    for group in simple_commands(command):
+        # `then git push` is a push and `then cd x` a cd: both readers below
+        # take the command after any reserved words (Q73).
+        prefix, argv = tokenize.split_reserved(group)
         kind = classify_command(argv, cwd)
         if kind == 'pr_create':
             return 'pr_create'   # strongest signal, short-circuit
         if kind == 'git_push':
             action = 'git_push'
         moved = _after_cd(argv, cwd)
-        cwd = UNKNOWN_DIR if scoped and moved is not cwd else moved
+        unsure = scoped or not tokenize.UNSURE_PREFIX.isdisjoint(prefix)
+        cwd = UNKNOWN_DIR if unsure and moved is not cwd else moved
     return action
 
 

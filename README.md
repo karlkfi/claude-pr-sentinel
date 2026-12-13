@@ -61,6 +61,7 @@ It reads **only** GitHub-controlled check metadata and merge state; it never rea
 | `git push -o ci.skip origin v1.2.3` · `git -C … push origin claude/foo` | classified on the same rules as the spelling without the option — an option's value is consumed with the option, so it is not read as the remote, and a `git`-level option no longer hides the `push` subcommand. `--force-with-lease`, `--signed` and `--force-if-includes` take no separated value and keep their next word |
 | `git push` whose remote resolves to a filesystem path — `/tmp/…/remote.git`, `file://…`, or a path given in place of a remote name | silent (a scratch or bare repo, with no forge on the other end; a remote reachable over a network still nudges, whatever the hostname, since `gh` serves GitHub Enterprise under its own) |
 | `cd ../scratch && git push origin …` · `git -C ../scratch push …` · `git --git-dir ../scratch/.git push …` | classified in the repository the push runs in — its remote, tags and default branch are read there, not in the session's directory. A directory the hook can't name (`cd "$DIR"`, `cd -`, `popd`) skips those reads and **nudges**, and so does any `cd` in a command holding a subshell, `$(…)`, pipe or `&` — a `cd` there may not move the shell that pushes |
+| `if …; then git push …; fi` · `for …; do git push …; done` · `{ git push …; }` · `! git push …` · `time git push …` | classified like the bare `git push` — a reserved word opening a command is not its command word, and the same goes for a `cd` (`if cd ../scratch; then git push …`). A `cd` in a branch, a loop body or a function body, or behind `coproc`, may never have run in the shell that pushes, so after one the push's directory is unknown and it **nudges** |
 | `gh pr view 12` · `gh pr list` · `git status` | silent (not a push/create) |
 | any command with `PR_SENTINEL_DISABLE=1` set | silent |
 
@@ -74,6 +75,7 @@ Unlike the advisory nudge, a deny is *enforced* — the command never runs.
 | --- | --- |
 | `gh pr checks --watch` (or `-w`) | **deny** — launch the background watcher instead |
 | `gh run watch` | **deny** — launch the background watcher instead |
+| either of the above behind a reserved word — `if …; then gh pr checks --watch; fi`, `while gh run watch …` | **deny** — the reserved word is not the command word |
 | `while …; do … sleep …; done` / `until …; do … sleep …; done` **that runs `gh`** | **deny** — hand-rolled poll loop |
 | any of the above submitted with `run_in_background`, or as a `Monitor` script | allow (deferred — neither can block the session) |
 | any of the above with an inline `PR_SENTINEL_OVERRIDE=<reason>` prefix (or the variable set in the session env) | **allow** (deferred to normal permissions) |
@@ -160,7 +162,7 @@ If a declared parent has since been rebased and you have not restacked onto it, 
 A `--head` on the create names the branch, and failing that, the last `git checkout <branch>` or `git switch <branch>` earlier in the same command does; otherwise it is the checked-out branch.
 A named head that is no branch here, locally or on `origin`, leaves nothing to compare and the check declines.
 A create that names `--repo` is compared against that repository's open PRs rather than the checkout's.
-A `cd` earlier in the same command moves the check to the checkout it lands in, so `cd ../fork && gh pr create` is judged there; a `cd` whose target the command alone cannot name (`cd -`, `cd "$DIR"`) leaves the check declining.
+A `cd` earlier in the same command moves the check to the checkout it lands in, so `cd ../fork && gh pr create` is judged there; a `cd` whose target the command alone cannot name (`cd -`, `cd "$DIR"`) leaves the check declining, and so does a `cd` in a branch, a loop body or a function body, or behind `coproc`, which may never have run in the shell that creates.
 
 This is the one part of the hooks that **talks to GitHub**: `gh pr list` for the open PRs and their paths, then `gh pr diff` for at most three of them, and only ones already sharing a path — or listing 100, the most `gh` returns, past which a shared path shows only in the diff.
 It reads code, never prose — no PR body, no comments, and not even the PR title, which its author writes and which the denial would drop straight into the session's context.

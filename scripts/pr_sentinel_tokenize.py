@@ -10,7 +10,7 @@ before the other, so for that window the guard's denies tokenized commands
 differently from the nudge that pointed at them. Nothing detected the split:
 each suite exercised its own module.
 
-Two shell facts do the work here:
+Three shell facts do the work here:
 
 * **A newline separates simple commands.** Listing `\\n` in `punctuation_chars`
   is not enough on its own — shlex's default `whitespace` holds it too and eats
@@ -24,6 +24,10 @@ Two shell facts do the work here:
   the `gh pr checks --watch` inside it, and the nudge announced a push that
   never happened. `strip_heredoc_bodies` consumes each body to its delimiter so
   a classifier only ever sees shell the session actually runs.
+
+* **A reserved word is not a command word.** The groups split only on
+  operators, so `then git push` keeps its `then`. `split_reserved` is the one
+  strip every classifier reads through (Q73).
 
 Callers differ on one point, so it is a parameter rather than a fork: what to
 do with a string shlex will not take. The guard returns nothing and defers
@@ -108,6 +112,40 @@ def strip_heredoc_bodies(tokens):
         if separator is not None:
             out.append(separator)
     return out
+
+
+# Reserved words that can open a simple command without being its command word
+# (Q73): `if true; then git push; fi` splits into a group reading `then git
+# push`, and its first word is not `git`. bash 5.3 runs the command after every
+# one of these. `function` is followed by the name it defines, and `time` by
+# its own `-p` / `--`. A quoted `'then'` is a command bash cannot find, but the
+# lexer has already dropped the quotes, so it strips the same — a nudge for a
+# string that ran nothing, the noise direction.
+RESERVED_PREFIX = frozenset((
+    '!', '{', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', 'time',
+    'coproc', 'function'))
+
+# The prefixes after which the command may never run (a branch not taken, a
+# loop body run zero times, a function body only defined) or runs in a
+# subshell (`coproc`), so a `cd` there does not say where the next command
+# runs.
+UNSURE_PREFIX = frozenset(('then', 'elif', 'else', 'do', 'coproc', 'function'))
+
+
+def split_reserved(argv):
+    """(prefix, rest): the reserved words opening a simple command, and the
+    command after them. Only the leading run counts — after an assignment or
+    the command word, bash reads `then` as an ordinary word."""
+    i = 0
+    while i < len(argv) and argv[i] in RESERVED_PREFIX:
+        word = argv[i]
+        i += 1
+        if word == 'function':
+            i += 1
+        elif word == 'time':
+            while i < len(argv) and argv[i] in ('-p', '--'):
+                i += 1
+    return list(argv[:i]), list(argv[i:])
 
 
 def simple_commands(command, lenient=False):

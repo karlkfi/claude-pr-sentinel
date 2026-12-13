@@ -11,7 +11,10 @@ because it used to exist as two that drifted; the corpus fails if they drift
 again.
 """
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -107,6 +110,127 @@ class UnbalancedQuotes(unittest.TestCase):
                       tokenize.simple_commands(self.BAD, lenient=True))
 
 
+# Q73: a reserved word opening a simple command, each in front of a command a
+# classifier must see. `ReservedWordsAgainstBash` asks real bash which of them
+# run that command; `CallersAgree` holds both entry points to one tokenization.
+RESERVED_CORPUS = (
+    'if true; then git push origin feat; fi',
+    'if false; then :; elif true; then git push origin feat; fi',
+    'if false; then :; else git push origin feat; fi',
+    'if git push origin feat; then :; fi',
+    'if ! git push origin feat; then :; fi',
+    'for b in a; do git push origin $b; done',
+    'while true; do git push origin feat; break; done',
+    'while git push origin feat; do break; done',
+    'until git push origin feat; do break; done',
+    '{ git push origin feat; }',
+    'if true; then { git push origin feat; }; fi',
+    '! git push origin feat',
+    'time git push origin feat',
+    'time -p git push origin feat',
+    '! time git push origin feat',
+    'time ! git push origin feat',
+    'case x in x) git push origin feat;; esac',
+    'if true; then FOO=1 git push origin feat; fi',
+    'time FOO=1 git push origin feat',
+    '! FOO=1 git push origin feat',
+    'if true\nthen\ngit push origin feat\nfi',
+    'git push origin then',
+    'function g { git push origin feat; }; g',
+    'FOO=1 then git push origin feat',
+    'echo then git push origin feat',
+    'if true; then gh pr checks 1 --watch; fi',
+    'while gh pr checks 1 --watch; do break; done',
+    'until false; do gh run watch 5; break; done',
+    'if true; then gh pr create --fill; fi',
+    'if true; then PR_SENTINEL_OVERRIDE=why gh run watch 5; fi',
+)
+
+# Strings bash runs nothing for — a syntax error, or a quoted word it looks up
+# as a command — that still classify. The lexer has dropped the quotes and
+# never sees the syntax, so these nudge: noise, never a missed push.
+RESERVED_NOISE = (
+    'true | ! git push origin feat',
+    "'then' git push origin feat",
+    'then git push origin feat',
+)
+
+_STUB = '#!/bin/sh\necho "$(basename "$0") $*" >> "$STUB_LOG"\nexit 1\n'
+_WATCHES = ('gh_pr_checks_watch', 'gh_run_watch')
+
+
+class ReservedWordsAgainstBash(unittest.TestCase):
+    """Each classifier agrees with real bash about what a command string runs,
+    with `git` and `gh` stubbed to log their argv (Q73). bash is the oracle,
+    so a row cannot pass by restating the code."""
+
+    @classmethod
+    def setUpClass(cls):
+        bash = shutil.which('bash')
+        major = bash and subprocess.run(
+            [bash, '-c', 'echo ${BASH_VERSINFO[0]}'],
+            capture_output=True, text=True).stdout.strip()
+        if not major or int(major) < 4:
+            # bash 3.2 runs nothing for `! !` or `time --`; CI's bash is 5.
+            raise unittest.SkipTest('needs bash 4+, found %r' % major)
+        cls.bash = bash
+        cls._tmp = tempfile.TemporaryDirectory()
+        tmp = cls._tmp.name
+        cls.stubs = os.path.join(tmp, 'bin')
+        os.mkdir(cls.stubs)
+        for name in ('git', 'gh'):
+            path = os.path.join(cls.stubs, name)
+            with open(path, 'w') as fh:
+                fh.write(_STUB)
+            os.chmod(path, 0o755)
+        cls.forge = os.path.join(tmp, 'forge')
+        subprocess.run(['git', 'init', '-q', '-b', 'work', cls.forge], check=True)
+        subprocess.run(['git', 'remote', 'add', 'origin',
+                        'git@github.com:owner/repo.git'],
+                       cwd=cls.forge, check=True)
+        cls.log = os.path.join(tmp, 'log')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def ran(self, command):
+        """The stubbed commands bash runs for `command`, as 'git push …'."""
+        open(self.log, 'w').close()
+        subprocess.run(
+            ['env', '-i', 'PATH=%s:/usr/bin:/bin' % self.stubs,
+             'STUB_LOG=' + self.log, self.bash, '--norc', '--noprofile',
+             '-c', command],
+            cwd=self.forge, capture_output=True, timeout=10)
+        with open(self.log) as fh:
+            return fh.read().splitlines()
+
+    def test_the_classifiers_see_what_bash_runs(self):
+        for command in RESERVED_CORPUS + ('git push origin feat',):
+            ran = self.ran(command)
+            pushed = any(r.startswith('git push') for r in ran)
+            created = any(r.startswith('gh pr create') for r in ran)
+            watched = any(r.startswith('gh run watch') or
+                          (r.startswith('gh pr checks') and '--watch' in r)
+                          for r in ran)
+            want = 'pr_create' if created else 'git_push' if pushed else None
+            self.assertEqual(hook.detect_action(command, self.forge), want,
+                             '%r ran %r' % (command, ran))
+            self.assertEqual(guard.is_pr_create(command), created, repr(command))
+            self.assertEqual(guard.classify_poll(command) in _WATCHES, watched,
+                             '%r ran %r' % (command, ran))
+
+    def test_noise_bash_runs_nothing_for(self):
+        for command in RESERVED_NOISE:
+            self.assertEqual(self.ran(command), [], repr(command))
+            self.assertEqual(hook.detect_action(command, self.forge),
+                             'git_push', repr(command))
+
+    def test_an_override_behind_then_is_read(self):
+        self.assertEqual(guard.inline_override(
+            'if true; then PR_SENTINEL_OVERRIDE=why gh run watch 5; fi'), 'why')
+
+
 class CallersAgree(unittest.TestCase):
     """Q31: `simple_commands` lived in both modules and the newline fix reached
     one three PRs before the other, so the guard's denies and the nudge
@@ -126,7 +250,7 @@ class CallersAgree(unittest.TestCase):
         'while true; do gh pr checks; sleep 5; done',
         'gh pr create -t "a\nb"',
         'echo "git push origin main" > note.txt',
-    )
+    ) + RESERVED_CORPUS
 
     def test_the_two_entry_points_tokenize_alike(self):
         for command in self.CORPUS:
