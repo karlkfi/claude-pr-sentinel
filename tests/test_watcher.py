@@ -34,6 +34,9 @@ scenario is a directory of small fixture files:
                  base's run of <wf> at this head's merge base (absent = none)
   base_runs.<wf> -> the same, one line per run, newest first, for the walk back
                  to the nearest earlier base run this head contains
+  <base-run key>.unfiltered -> served instead of base_run/base_runs/fork_run/
+                 base_duration when the query lacks `event=push`: what a fork's
+                 PR run from a same-named branch makes `branch=` return
   compare[.<sha>] -> "status[\tmerge-base-sha]" for compare/<sha>...<head>;
                  the suffixed file wins for that base sha
   run_event.<id> -> "event\tage-seconds" of run <id> (absent = unreadable)
@@ -139,14 +142,19 @@ GH_STUB = textwrap.dedent(
         */actions/workflows/*)
           wf="${2#*/actions/workflows/}"; wf="${wf%%/*}"
           case "${4:-}" in
-            *run_started_at*) emit "base_duration.$wf" || true ;;
+            *run_started_at*) k="base_duration.$wf" ;;
             *)
               case "$2" in
-                *head_sha=*)   emit "fork_run.$wf" || true ;;
-                *per_page=20*) emit "base_runs.$wf" || true ;;
-                *)             emit "base_run.$wf" || true ;;
+                *head_sha=*)   k="fork_run.$wf" ;;
+                *per_page=20*) k="base_runs.$wf" ;;
+                *)             k="base_run.$wf" ;;
               esac ;;
           esac
+          # <key>.unfiltered is what the query returns without `event=push`.
+          if [[ "$2" != *event=push* && -f "$dir/$k.unfiltered" ]]; then
+            k="$k.unfiltered"
+          fi
+          emit "$k" || true
           exit 0 ;;
         # repos/<o>/<r>/compare/<base>...<head> -> `compare.<base>`, else the
         # `compare` fixture: GitHub's `.status` word, then a tab and the merge
@@ -817,6 +825,31 @@ class WatcherCase(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: check_failure", out)
         self.assertNotIn("EVENT: base_failure", out)
+
+    def test_a_fork_pr_run_on_a_same_named_branch_is_not_the_base(self):
+        """Q72: `branch=main` also matches a fork's PR from its own `main`. The
+        base's push run is green, so this failure is the PR's own and must wake
+        the session, even when the newest `branch=main` run is a red fork PR."""
+        files = self._inherited(base_conclusion="success")
+        files["base_run.99.unfiltered"] = (
+            "failure\t31274900001\tf0f0f0f0deadbeef"
+            "\t.github/workflows/doc-links.yml\t60\n")
+        # A short virtual budget, so the defect (a base_failure notice, which
+        # never exits) fails the assertion rather than the harness cap.
+        rc, out, _ = self.run_watcher(
+            files, env={"PR_SENTINEL_TIMEOUT": "3"}, virtual_clock=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("PR-SENTINEL EVENT: check_failure", out)
+        self.assertNotIn("EVENT: base_failure", out)
+
+    def test_every_base_run_query_reads_push_runs_only(self):
+        """Q72's other sites (the poll clamp and the fork-point reads) cost
+        timing or walk budget rather than a wake, so pin them at the source."""
+        src = WATCHER.read_text()
+        queries = re.findall(r'/actions/workflows/\$\{wf\}/runs\?[^"]*', src)
+        self.assertEqual(len(queries), 4, queries)
+        for q in queries:
+            self.assertIn("branch=${BASE}&event=push&", q)
 
     def test_cancelled_base_run_is_not_evidence(self):
         """A run someone stopped by hand says nothing about the base's health,

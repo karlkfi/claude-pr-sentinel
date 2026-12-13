@@ -71,10 +71,10 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
   - the PR's check results — each check's `name`, its `bucket` (pass, fail, pending, skipping or cancel), and the `link` to its run, from `gh pr checks --json`;
   - on a poll where every check is green, how many workflow runs on the PR's head commit have not finished (`actions/runs?head_sha=`), so a queued re-run with no check row yet cannot read as green.
     The response also carries each run's name, commit message and actor; `gh`'s own query reduces it to one number on your machine, and **none** of the rest reaches the watcher;
-  - a failing check's workflow run — its conclusion, and its workflow id and that workflow's latest completed run on the **base branch**, to tell a failure the PR caused from one it inherited — only on a failure.
+  - a failing check's workflow run — its conclusion, and its workflow id and that workflow's latest completed `push` run on the **base branch**, to tell a failure the PR caused from one it inherited — only on a failure.
     Of that base run the report names its id, head commit, workflow **file** (never a `run-name:` expression's rendered title, which can interpolate a commit message), conclusion, and how long ago it started.
     The age is read as a difference computed inside the query, so no timestamp itself reaches the watcher;
-  - a *pending* check's workflow run — its workflow id, and how long that workflow's latest **successful** run on the base branch took, so a poll never sleeps past the expected end of the run.
+  - a *pending* check's workflow run — its workflow id, and how long that workflow's latest **successful** `push` run on the base branch took, so a poll never sleeps past the expected end of the run.
     Only the two timestamps' difference is read, never the timestamps themselves, and the measurement is taken once per run of pending checks rather than per poll.
     Set `PR_SENTINEL_POLL_CLAMP=0` to switch this read off;
   - whether this PR's head commit has the base's green run behind it, when a failing check turns out to be green on the base after all — a `compare` between those two commits, whose **`status`** word (`ahead`, `behind`, `identical`, `diverged`) and merge-base commit SHA are all that is read.
@@ -91,7 +91,7 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
     **None** of the rest is parsed, stored, or printed, and no part of it can reach your session: `base_fixed` names the base run, the head commit and the failing checks, and nothing drawn from this response but that one word and the merge-base SHA, whose first seven characters `base_fixed` and `check_failure` may name.
     Setting `PR_SENTINEL_BASE_CHECK=0` switches these reads off along with the rest of the base comparison;
   - a failing run's step log (`gh run view --log-failed`), only on a failure.
-- The workflow-run reads above go to GitHub's Actions REST API under your own repository, and nowhere else: `actions/runs/{id}` for a single run, and `actions/workflows/{id}/runs` for that workflow's latest run on the base branch.
+- The workflow-run reads above go to GitHub's Actions REST API under your own repository, and nowhere else: `actions/runs/{id}` for a single run, and `actions/workflows/{id}/runs` for that workflow's latest run on the base branch, filtered by GitHub to `push` runs (`event=push`) so a fork's pull-request run from a same-named branch is never returned.
   The ancestry read goes to the same repository's `compare/{base}...{head}` endpoint.
 - It **never** requests or parses the PR body, PR review comments, or issue comments.
   It reads GitHub-controlled check metadata and merge state only.
