@@ -16,6 +16,7 @@ real usage as zero.
 
 Fixture rule (as elsewhere in this suite): synthetic PR numbers and paths only.
 """
+import ast
 import io
 import json
 import os
@@ -87,18 +88,38 @@ REPORT_BUILDERS = {
 
 
 def guard_report_sites():
-    """What the guard passes to `emit_context`, and what it assigns to the
-    `report` it holds for a later `emit_context`: one source string each."""
-    text = GUARD.read_text(encoding="utf-8")
-    calls = re.findall(r"(?<!def )\bemit_context\((.*)\)", text)
-    held = re.findall(r"\breport = ([^#\n]*)", text)
-    return [c.strip() for c in calls], [h.strip() for h in held]
+    """Every expression the guard hands to `emit_context`, and every one it
+    assigns to the `report` it holds for a later `emit_context`, read from
+    the parsed source so formatting cannot hide one."""
+    tree = ast.parse(GUARD.read_text(encoding="utf-8"))
+    sites = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "emit_context"):
+            sites += list(node.args) + [k.value for k in node.keywords]
+        elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) \
+                else [node.target]
+            if any(isinstance(t, ast.Name) and t.id == "report"
+                   for t in targets):
+                # An augmented assignment adds to the report, so its value
+                # is classified like any other.
+                sites.append(node.value)
+    return sites
 
 
-def report_builder(source):
-    """The overlap builder `source` calls, or None for anything else."""
-    m = re.match(r"overlap\.(\w+)\(", source)
-    return m.group(1) if m else None
+def report_site(node):
+    """'held' for the `report` name or an empty string, the overlap builder a
+    call names, or None for anything else."""
+    if isinstance(node, ast.Name) and node.id == "report":
+        return "held"
+    if isinstance(node, ast.Constant) and node.value == "":
+        return "held"
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "overlap"):
+        return node.func.attr
+    return None
 
 
 def guard_reason_builders():
@@ -906,17 +927,16 @@ class TestGuardContract(unittest.TestCase):
         `emit_context` argument must be `report` or a classified builder, and
         every `report` assignment empty or a classified builder, so a report
         reaching `emit_context` through any other name fails here."""
-        calls, held = guard_report_sites()
-        self.assertTrue(calls and held, "no report call sites found — the "
-                                        "signature regex has drifted")
+        sites = guard_report_sites()
+        self.assertTrue(sites, "no report sites found in the guard")
         named = set()
-        for source in calls + held:
-            if source in ("report", "''"):
+        for node in sites:
+            name = report_site(node)
+            if name == "held":
                 continue
-            name = report_builder(source)
             self.assertIn(name, REPORT_BUILDERS,
                           "the guard reports %s, which this test does not "
-                          "classify" % source)
+                          "classify" % ast.unparse(node))
             named.add(name)
         self.assertEqual(named, set(REPORT_BUILDERS))
         for name, (expected, build) in REPORT_BUILDERS.items():
