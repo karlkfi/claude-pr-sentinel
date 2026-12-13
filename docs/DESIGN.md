@@ -494,10 +494,12 @@ The watcher dampens the wake-up for the same events, so the two ends agree: a re
 Narrowing the hook's list to match an older watcher would have been the wrong way to make them agree — it restores a block on a repeat nobody can act on.
 
 The non-terminal notices (`base_failure`, `ready_watching`, `blocked_watching`) are deliberately outside the set: the watcher keeps polling past them, so they are never the report a stop is being blocked over.
-One combination is the exception.
+Two combinations are the exception.
 A `base_failure` notice followed by `timeout` means the base stayed red for the whole watch budget, and the session has nothing to push while it does, so that report signs as `base_failure` with the notice's failed set and the timeout's head.
 Two of them at one head dampen like any other repeat.
 Without it, a PR stacked on a red parent re-blocked the stop once per budget for as long as the parent stayed red.
+A `repeat_failure` or `repeat_report` notice followed by `timeout` is the watcher declining a report the session already had, so it signs as the event its `Already reported:` line names, with the notice's failed set and the timeout's head.
+Without that, the watcher's own dampening would have cost the hook its: a first report then a repeat-and-timeout never read as two runs of one event, and the stop re-blocked once per budget.
 A bare `timeout` stays undampened: it can be a slow suite still pending, whose result the session has not seen.
 
 ### The ask the session cannot act on
