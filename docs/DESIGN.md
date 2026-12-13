@@ -356,6 +356,9 @@ A fixed "all checks are green" under `mergeStateStatus: UNSTABLE` left the reade
 `CLEAN` and `HAS_HOOKS` keep the plain wording.
 `UNSTABLE` names both causes, refuses to pick, as `unchecked` does, and adds `gh run list --commit
 <head>` as a step before the handback.
+The exception is a confirming poll that absorbed a failure: the watcher then knows the first cause, so it names the absorbed checks (`Absorbed as advisory: <names>`) and leaves the late run as the one thing left to rule out.
+The names are this poll's alone, cleared on every poll whose check read succeeds, so a set absorbed on an earlier poll or an earlier head is never reported against a later one.
+They are check names, which a fork's workflow file can set, printed the way `Failed checks:` already prints them.
 
 An `UNSTABLE` hold was rejected in both forms.
 The unconditional one is the allowlist above.

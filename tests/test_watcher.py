@@ -808,6 +808,45 @@ class WatcherCase(unittest.TestCase):
         self.assertIn("absorbed by continue-on-error", err)
         self.assertIn("unittest-windows", err)
 
+    def test_an_unstable_ready_names_what_it_absorbed(self):
+        """Q74: on UNSTABLE `ready` names both causes and refuses to pick, but
+        where the confirming poll absorbed a failure the first cause is known,
+        so the report names the checks instead of leaving it a guess."""
+        files = {
+            "pr_view": "OPEN\tUNSTABLE\tmain\tabc1234def\n",
+            "pr_checks": (
+                "pass\tlint\thttps://github.com/o/r/actions/runs/22/job/1\n"
+                "fail\tunittest-windows\thttps://github.com/o/r/actions/runs/22/job/2\n"
+            ),
+            "run_conclusion.22": "success\n",
+        }
+        rc, out, _ = self.run_watcher(files, virtual_clock=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("PR-SENTINEL EVENT: ready", out)
+        self.assertIn("Absorbed as advisory: unittest-windows (fail)", out)
+        self.assertNotIn("look identical from here", out)
+        self.assertIn("gh run list --commit abc1234def", out)
+
+    def test_an_absorbed_set_from_an_earlier_poll_is_not_reported(self):
+        """Absorption is decided per poll, so a poll that absorbs nothing
+        clears it: here the advisory failure is gone by the poll that
+        confirms green, and naming it would report a state no longer true."""
+        files = {
+            "pr_view": "OPEN\tUNSTABLE\tmain\tabc1234def\n",
+            "pr_checks.1": (
+                "pass\tlint\thttps://github.com/o/r/actions/runs/22/job/1\n"
+                "fail\tunittest-windows\thttps://github.com/o/r/actions/runs/22/job/2\n"
+            ),
+            "pr_checks": "pass\tlint\thttps://github.com/o/r/actions/runs/22/job/1\n",
+            "run_conclusion.22": "success\n",
+        }
+        rc, out, err = self.run_watcher(files, virtual_clock=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("absorbed by continue-on-error", err)
+        self.assertIn("PR-SENTINEL EVENT: ready", out)
+        self.assertNotIn("Absorbed as advisory", out)
+        self.assertIn("look identical from here", out)
+
     def test_check_failure_when_run_concluded_failure(self):
         """The ordinary case is untouched: the run failed, so the check did."""
         files = {
