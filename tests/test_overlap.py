@@ -119,6 +119,24 @@ def probe_label(argv):
     return " ".join(argv[:LABEL_TOKENS])
 
 
+# git's own options that take their value as the next word.
+GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                     "--config-env"}
+
+
+def git_subcommand(argv):
+    """The subcommand a git argv runs, read the way git reads it rather than
+    from a fixed position, so it cannot agree with `probe_label` by
+    construction."""
+    args = iter(argv[1:])
+    for arg in args:
+        if arg in GIT_VALUE_OPTIONS:
+            next(args, None)
+        elif not arg.startswith("-"):
+            return arg
+    return ""
+
+
 # `overlapping_prs` in a subprocess, so PATH and env are the real thing.
 #
 # `capture` is wrapped rather than read afterwards: a timeout is the one
@@ -494,7 +512,10 @@ class ProbeLabels(unittest.TestCase):
 
         def record(argv, *args, **kwargs):
             seen.append(list(argv))
-            return real(argv, *args, **kwargs)
+            status, out = real(argv, *args, **kwargs)
+            if status is overlap.TIMED_OUT:
+                raise AssertionError(PROBE_TIMED_OUT % probe_label(argv))
+            return status, out
 
         with mock.patch.dict(os.environ, s.env(), clear=True), \
                 mock.patch.object(overlap, "capture", record):
@@ -508,7 +529,8 @@ class ProbeLabels(unittest.TestCase):
         by_label = {}
         for argv in self.recorded_argvs():
             if argv[0] == "git":
-                by_label.setdefault(probe_label(argv), set()).add(argv[3])
+                by_label.setdefault(probe_label(argv), set()).add(
+                    git_subcommand(argv))
         operations = set().union(*by_label.values())
         self.assertLessEqual(
             {"rev-parse", "symbolic-ref", "diff", "merge-base", "merge-tree"},
