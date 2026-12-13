@@ -214,7 +214,7 @@ When the session tries to end its turn with an unwatched open PR, it **blocks th
 | the Claude desktop app has the PR bound (the session called one of its `mcp__ccd_pr__*` tools), **no** live pr-sentinel watcher | **block once** — a bound PR is not a watched one: the app wakes the session on a failure only while its Auto-fix is on. The block says so, and tells the session to launch the watcher despite the app's instruction not to poll CI, and not to turn on Auto-fix as well |
 | a launch the harness never answered with a task id (it never started) | **block once** — nothing is watching, so the pull request still needs a watcher |
 | PR handed off (watcher **terminal** `ready`/`ready_draft`/`closed`/`blocked`/`unchecked`, or `gh pr merge`/`close`) | silent (nothing to babysit) |
-| the watcher's last report is a `timeout`, or a `base_failure`, `repeat_failure`, `ready_watching`, `ready_draft_watching`, `blocked_watching`, or `unchecked_watching` **notice** | **block once** — neither is a handoff; the PR is still open and unwatched |
+| the watcher's last report is a `timeout`, or a `base_failure`, `repeat_failure`, `repeat_report`, `ready_watching`, `ready_draft_watching`, `blocked_watching`, or `unchecked_watching` **notice** | **block once** — neither is a handoff; the PR is still open and unwatched |
 | no PR opened or watched this session | silent (a PR merely viewed or commented on is not yours) |
 | a heredoc body that *names* `gh pr create` — a script or fixture the session writes — and PR URLs the command went on to print | silent (the body is text, not a create, so those PRs are not yours) |
 | `stop_hook_active` already set (a prior block) | silent — **never loops** |
@@ -269,6 +269,7 @@ It respects `stop_hook_active` so it blocks once and then lets the stop proceed.
 | every failing check's workflow is **already red on the base branch** | *(notice: **base_failure**, keep polling)* | nothing — the PR inherited the failure; don't add the fix here (see [Failures inherited from the base branch](#failures-inherited-from-the-base-branch)) |
 | the base is **green again**, this head does **not** have that green commit behind it, and the base was **red where this head forked** | **base_fixed** | don't diagnose it — rebase onto `<base>` (default) and force-push with lease, relaunch, and let the next run say whose the failure is (see [A head that predates the base's fix](#a-head-that-predates-the-bases-fix)) |
 | the **same** failure (same head commit, same failed set) was already reported by an earlier watcher run, inside `PR_SENTINEL_DAMPEN` | *(notice: **repeat_failure**, keep polling)* | nothing — you were told this last time and nothing has been pushed since (see [A relaunch over a failure you already declined](#a-relaunch-over-a-failure-you-already-declined)) |
+| the **same** `conflict`, `behind` or `base_fixed` (same head commit, and for `base_fixed` the same failed set) was already reported by an earlier watcher run, inside `PR_SENTINEL_DAMPEN` | *(notice: **repeat_report**, keep polling)* | nothing — the update you deferred stays deferred; push and relaunch when you make it |
 | `mergeStateStatus == DIRTY` | **conflict** | rebase onto `<base>` (default), resolve, `git push --force-with-lease`, relaunch — or merge (`PR_SENTINEL_HEAL=merge`). On a [stacked PR](#a-stacked-pull-request-needs-the---onto-form) the rebase report names the `--onto` escape |
 | `mergeStateStatus == BEHIND` | **behind** | rebase onto `<base>` (default) and force-push with lease, relaunch — or merge to fast-forward (`PR_SENTINEL_HEAL=merge`) |
 | the PR holds a **merge-queue entry** | *(keep polling, hands off)* | nothing — the queue is merging it, and any push to a queued PR evicts it (see [Merge queues](#merge-queues)) |
@@ -441,7 +442,7 @@ All watcher knobs are environment variables read at launch; defaults are safe.
 | `PR_SENTINEL_GREEN_POLLS` | `2` | consecutive green polls before `ready` fires, so a push whose run hasn't registered yet can't read as green (see [Green is not the same as ready](#green-is-not-the-same-as-ready)); `1` decides on a single poll |
 | `PR_SENTINEL_UNCHECKED_GRACE` | `600` | seconds the head may carry **no check row at all** before the watcher reports `unchecked`. It paces that report only — an empty check set is never `ready` whatever this is set to (see [A head no check reported on](#a-head-no-check-reported-on)). Raise it in a repo whose runs routinely take longer than ten minutes to register; `0` reports on the first empty poll |
 | `PR_SENTINEL_DEQUEUED_POLLS` | `2` | consecutive polls a once-queued, still-open PR must be missing from the merge queue before `dequeued` fires; the confirming poll turns a queue merge in flight into `closed` instead of a phantom eviction (see [Merge queues](#merge-queues)) |
-| `PR_SENTINEL_DAMPEN` | `3600` | seconds a `check_failure` this watcher already reported stays dampened, so a **relaunch** over the same head and the same failed set notices instead of waking you again (see [A relaunch over a failure you already declined](#a-relaunch-over-a-failure-you-already-declined)); `0` re-reports on every relaunch, as before. Anything but a count falls back to `3600` |
+| `PR_SENTINEL_DAMPEN` | `3600` | seconds a `check_failure`, `conflict`, `behind` or `base_fixed` this watcher already reported stays dampened, so a **relaunch** over the same head and the same failed set notices instead of waking you again (see [A relaunch over a failure you already declined](#a-relaunch-over-a-failure-you-already-declined)); `0` re-reports on every relaunch, as before. Anything but a count falls back to `3600` |
 | `PR_SENTINEL_STATE_DIR` | `${TMPDIR}/pr-sentinel` | where that one record is written. Created mode `700`; losing it costs only the dampening, never a report |
 | `PR_SENTINEL_BASE_CHECK` | (on) | compare each failing check against the same workflow's latest run on the base branch, and report `base_failure` instead of `check_failure` when the base is already red; `0`/`false`/empty wakes on every failure as before (see [Failures inherited from the base branch](#failures-inherited-from-the-base-branch)) |
 | `PR_SENTINEL_BACKOFF_NUM` / `PR_SENTINEL_BACKOFF_DEN` | `3` / `2` | backoff multiplier once checks have settled (interval × num ÷ den each poll) |
@@ -740,6 +741,11 @@ Three things bound it, because this is the one mechanism here that can decide yo
 Every uncertainty falls through to the wake: no record, an unreadable one, a state directory that cannot be written, a clock that moved backwards.
 Losing the record costs the dampening, never the report.
 `PR_SENTINEL_DAMPEN=0` turns it off and restores the re-report on every relaunch.
+
+The heal events get the same treatment.
+A `conflict`, `behind` or `base_fixed` is recorded too, and a later launch at the same head reports it as one `repeat_report` notice whose `Already reported:` line names the event it is declining to repeat.
+Deferring a rebase is a legitimate call — a branch stacked on a parent that has not merged, or a gate still running — and without the record every relaunch woke you again with the same instruction.
+`dequeued` is not recorded: a watcher reports it only after seeing the PR in the queue, so a second one is a second eviction, never a repeat.
 
 This is the watcher-side counterpart of the Stop hook's own dampening, which was already doing the same arithmetic on the same signature ([What it does](#what-it-does)).
 That one bounds the *block*; this one bounds the *wake-up*, which is the thing that was re-firing.

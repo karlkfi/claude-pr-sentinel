@@ -178,12 +178,12 @@ EVENT_MARKER = 'PR-SENTINEL EVENT:'
 # yet (#50). `base_fixed` is a heal event in that sense too: it asks for a
 # rebase and a push, so a second one at the same head says the branch was
 # never updated. The non-terminal notices (`base_failure`, `repeat_failure`,
-# `ready_watching`, `blocked_watching`, `unchecked_watching`) are excluded: the
-# watcher keeps polling past them, so they are not the report the session is
-# being blocked over — except a `timeout` that ended a watch carrying a
-# `base_failure` notice, which `_report_signature` signs as `base_failure`.
-# So are the concluded events, which already suppress the
-# block outright.
+# `repeat_report`, `ready_watching`, `blocked_watching`, `unchecked_watching`)
+# are excluded: the watcher keeps polling past them, so they are not the report
+# the session is being blocked over — except a `timeout` that ended a watch
+# carrying a `base_failure` notice, which `_report_signature` signs as
+# `base_failure`. So are the concluded events, which already suppress the block
+# outright.
 DAMPENABLE_EVENT_RE = re.compile(
     r'PR-SENTINEL EVENT:\s*(check_failure|conflict|behind|dequeued|base_fixed)(?![\w-])')
 

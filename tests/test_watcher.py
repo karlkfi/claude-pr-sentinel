@@ -1815,6 +1815,74 @@ class WatcherCase(unittest.TestCase):
         self.assertIn("PR-SENTINEL EVENT: check_failure", out2)
         self.assertNotIn("EVENT: repeat_failure", out2)
 
+    # -- a relaunch over a heal event already reported (Q57) ------------------
+
+    def _at(self, merge, head="abc1234def"):
+        return {"pr_view": f"OPEN\t{merge}\tmain\t{head}\n"}
+
+    def test_a_relaunch_over_a_deferred_behind_notices_instead_of_waking(self):
+        """The row's case: a session that decides to defer the rebase and
+        relaunches used to be woken again at the same head, every time."""
+        (rc1, out1, _), (rc2, out2, _) = self.relaunch(
+            self._at("BEHIND"), env={"PR_SENTINEL_TIMEOUT": "3"},
+            virtual_clock=True)
+        self.assertEqual((rc1, rc2), (0, 0))
+        self.assertIn("PR-SENTINEL EVENT: behind", out1)
+        self.assertIn("PR-SENTINEL EVENT: repeat_report", out2)
+        self.assertNotIn("EVENT: behind", out2)
+        # No failed set rode with `behind`, so the notice claims none.
+        self.assertIn("Already reported: behind, same head, 0s ago", out2)
+        self.assertNotIn("Failed checks", out2)
+        self.assertIn("Next action: NONE from this notice", out2)
+        self.assertIn("PR-SENTINEL EVENT: timeout", out2)
+        self.assertIn("Its behind report had already been made", out2)
+
+    def test_a_repeated_conflict_notices_once_per_watch(self):
+        _, (rc, out, _) = self.relaunch(
+            self._at("DIRTY"), env={"PR_SENTINEL_TIMEOUT": "4"},
+            virtual_clock=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.count("PR-SENTINEL EVENT: repeat_report"), 1)
+        self.assertIn("Already reported: conflict, same head", out)
+        self.assertNotIn("EVENT: conflict", out)
+
+    def test_a_heal_event_at_a_new_head_wakes_again(self):
+        _, (rc, out, _) = self.relaunch(
+            self._at("DIRTY"), self._at("DIRTY", head="99f00dbeef"),
+            env=self.SHORT_BUDGET)
+        self.assertEqual(rc, 0)
+        self.assertIn("PR-SENTINEL EVENT: conflict", out)
+        self.assertNotIn("EVENT: repeat_report", out)
+
+    def test_a_different_heal_event_at_the_same_head_wakes_again(self):
+        """Behind turning into a conflict is news even though the head has
+        not moved: the event is part of what was reported."""
+        _, (rc, out, _) = self.relaunch(
+            self._at("BEHIND"), self._at("DIRTY"), env=self.SHORT_BUDGET)
+        self.assertEqual(rc, 0)
+        self.assertIn("PR-SENTINEL EVENT: conflict", out)
+        self.assertNotIn("EVENT: repeat_report", out)
+
+    def test_a_repeated_base_fixed_notices_with_its_failed_set(self):
+        (_, out1, _), (rc2, out2, _) = self.relaunch(
+            self._fixed_base("behind"), virtual_clock=True,
+            env={"PR_SENTINEL_TIMEOUT": "3"})
+        self.assertIn("PR-SENTINEL EVENT: base_fixed", out1)
+        self.assertEqual(rc2, 0)
+        self.assertIn("PR-SENTINEL EVENT: repeat_report", out2)
+        self.assertNotIn("EVENT: base_fixed", out2)
+        self.assertIn(
+            "Already reported: base_fixed, same head, same failed set", out2)
+        self.assertIn("PR-SENTINEL EVENT: timeout", out2)
+
+    def test_dampen_zero_re_reports_a_heal_event(self):
+        _, (rc, out, _) = self.relaunch(
+            self._at("BEHIND"),
+            env=dict(self.SHORT_BUDGET, PR_SENTINEL_DAMPEN="0"))
+        self.assertEqual(rc, 0)
+        self.assertIn("PR-SENTINEL EVENT: behind", out)
+        self.assertNotIn("EVENT: repeat_report", out)
+
     def test_absorbed_failure_is_never_compared_to_the_base(self):
         """Absorption runs first, so a `continue-on-error` failure is already
         gone by the time the base comparison would see it — the PR is green."""

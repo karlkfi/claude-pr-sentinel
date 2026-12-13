@@ -98,7 +98,7 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
 - All network traffic is between your machine and GitHub, via `gh`, under your own credentials.
   The plugin adds no other endpoint, no telemetry, and no third party.
 - The failing-run log excerpt is sanitized (ANSI-stripped, size-capped) and printed to the background task's standard output, which the Claude Code harness delivers to your session.
-- It **writes one small file to disk**, and reads it back on the next launch: the last `check_failure` it reported for a pull request, so a relaunch over a failure you have already been told about notices instead of waking you again.
+- It **writes one small file to disk**, and reads it back on the next launch: the last `check_failure`, `conflict`, `behind` or `base_fixed` it reported for a pull request, so a relaunch over a report you have already had notices instead of waking you again.
   The file holds four fields — a timestamp, the event name, the head commit, and the failing checks' own names as `gh pr checks` reported them — and its **name** is the pull request's canonical URL with the punctuation replaced, which is what keeps two repositories sharing a PR number apart.
   Nothing else is recorded, and nothing recorded leaves your machine.
 - That file lives under `${TMPDIR}/pr-sentinel` by default — `PR_SENTINEL_STATE_DIR` moves it, and `PR_SENTINEL_DAMPEN=0` stops it being written or read at all.
