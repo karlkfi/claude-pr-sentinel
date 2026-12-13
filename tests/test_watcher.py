@@ -95,8 +95,8 @@ UNMEASURABLE = (
 
 # The most `gh` calls one watch may make before the harness calls it a loop.
 # The suite's largest was 244 (an undraft during a 60s virtual closed-mode
-# watch, measured 2026-12-13), so this sits well clear of every real case.
-MAX_GH_CALLS = 2000
+# watch, measured 2026-12-13); about twice that keeps a runaway cheap.
+MAX_GH_CALLS = 500
 
 
 def timeout_scale():
@@ -307,12 +307,12 @@ def sleeps(stderr):
 
 
 class WatcherCase(unittest.TestCase):
-    def _watch(self, pr, run_env, timeout):
+    def _watch(self, pr, run_env, timeout, idle_only=False):
         """Run the watcher, refusing a result that is not a measurement (Q52).
 
         Two ways a run comes back with nothing to assert on:
 
-        The harness cap expires: no `gh` call for that long (see _run). This
+        The harness cap expires: see _run for which bound it is. This
         used to surface as a `TimeoutExpired` error attributed to whichever
         case happened to be holding the machine.
 
@@ -335,11 +335,10 @@ class WatcherCase(unittest.TestCase):
         """
         try:
             rc, out, err = self._run(["bash", str(WATCHER), pr], run_env,
-                                     timeout, MAX_GH_CALLS)
-        except subprocess.TimeoutExpired:
+                                     timeout, MAX_GH_CALLS, idle_only)
+        except subprocess.TimeoutExpired as e:
             raise AssertionError(UNMEASURABLE % (
-                "the %ss harness cap expired with no gh call in that time"
-                % timeout)) from None
+                "the %ss harness cap expired %s" % (timeout, e.output))) from None
         if rc > 128:
             raise AssertionError(UNMEASURABLE % (
                 "the watcher exited %d, which is 128+%d: a child of it died "
@@ -347,23 +346,28 @@ class WatcherCase(unittest.TestCase):
                 % (rc, rc - 128, rc - 128)))
         return rc, out, err
 
-    def _run(self, argv, env, idle, max_calls):
+    def _run(self, argv, env, cap, max_calls, idle_only=False):
         """Run argv to completion; (rc, stdout, stderr), or raise
-        TimeoutExpired once it has gone `idle` seconds without a `gh` call.
+        TimeoutExpired once it has run `cap` seconds, or with `idle_only`,
+        once it has gone `cap` seconds without a `gh` call.
 
-        The bound is on idleness, never on total time (Q58). A watch on the
-        virtual clock makes a fixed number of polls, so a loaded machine only
-        stretches the gaps between them; a total cap fails such a run for
-        being slow, which is the false red this suite kept producing. The stub
-        `gh` appends a byte per call to $GH_STUB_DIR/.progress, and a run that
-        stops growing it has stalled rather than slowed. `max_calls` bounds the
-        other way a run can fail to finish, a poll loop that never ends.
+        A watch on the virtual clock makes a fixed number of polls, so a
+        loaded machine only stretches the gaps between them, and a total cap
+        fails it for being slow: the false red Q58 was. So those runs are
+        bounded on idleness. The stub `gh` appends a byte per call to
+        $GH_STUB_DIR/.progress, and a run that stops growing it has stalled
+        rather than slowed; `max_calls` bounds a poll loop that never ends.
+
+        A real-clock run keeps the total cap. Its budget is wall time and its
+        `gh` calls keep coming once a second, so a watcher that never exits
+        would otherwise run to the 30s default budget and pass.
         """
         progress = os.path.join(env.get("GH_STUB_DIR", ""), ".progress")
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, env=env,
                                 start_new_session=True)
         seen, last = -1, time.monotonic()
+        start = last
         while True:
             try:
                 out, err = proc.communicate(timeout=0.5)
@@ -373,7 +377,10 @@ class WatcherCase(unittest.TestCase):
                          if os.path.exists(progress) else 0)
                 if calls != seen:
                     seen, last = calls, time.monotonic()
-                if calls > max_calls or time.monotonic() - last > idle:
+                now = time.monotonic()
+                stalled = now - last > cap
+                over = not idle_only and now - start > cap
+                if calls > max_calls or stalled or over:
                     os.killpg(proc.pid, signal.SIGKILL)
                     proc.communicate()
                     if calls > max_calls:
@@ -381,7 +388,9 @@ class WatcherCase(unittest.TestCase):
                             "the watcher made %d gh calls without finishing, "
                             "past this harness's ceiling of %d: a poll loop "
                             "that does not end" % (calls, max_calls)) from None
-                    raise subprocess.TimeoutExpired(argv, idle) from None
+                    raise subprocess.TimeoutExpired(
+                        argv, cap, output="with no gh call in that time"
+                        if stalled else "before the watch finished") from None
 
     def run_watcher(self, files, pr="123", env=None, timeout=None,
                     virtual_clock=False, cwd_repo=None, extra_stubs=None):
@@ -432,7 +441,7 @@ class WatcherCase(unittest.TestCase):
         if env:
             run_env.update(env)
 
-        return self._watch(pr, run_env, timeout)
+        return self._watch(pr, run_env, timeout, idle_only=virtual_clock)
 
     def test_the_timeout_scale_reaches_the_subprocess_cap(self):
         """The knob is worth nothing unless it reaches the bound that expires.
@@ -445,9 +454,9 @@ class WatcherCase(unittest.TestCase):
         seen = []
         real = self._run
 
-        def spy(argv, env, idle, max_calls):
-            seen.append(idle)
-            return real(argv, env, idle, max_calls)
+        def spy(argv, env, cap, max_calls, idle_only=False):
+            seen.append(cap)
+            return real(argv, env, cap, max_calls, idle_only)
 
         saved = os.environ.pop("PR_SENTINEL_PROBE_TIMEOUT_SCALE", None)
 
@@ -524,6 +533,16 @@ class WatcherCase(unittest.TestCase):
         self.assertGreater(time.monotonic() - start, 4)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
+
+    def test_a_real_clock_watch_that_keeps_polling_is_still_capped(self):
+        """The idle bound is the virtual clock's alone. On the real clock `gh`
+        is called every second, so a watcher that never exits would never go
+        idle and would pass on its own 30s default budget; the total cap is
+        what fails it."""
+        with self.assertRaises(AssertionError) as caught:
+            self.run_watcher(self.POLLING, timeout=2)
+        self.assertIn("harness cap expired before the watch finished",
+                      str(caught.exception))
 
     def test_a_watch_past_the_call_ceiling_is_a_verdict(self):
         """The bound the idle cap gives up: a poll loop that never ends keeps
