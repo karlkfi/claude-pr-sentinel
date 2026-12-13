@@ -177,6 +177,11 @@ UNCHECKED_REPORTED=0
 # about the checks, so it leaves every streak and clock above as it found them.
 CHECKS_UNREAD=0
 
+# The failing checks this poll counted as passing because continue-on-error
+# absorbed them, for `ready` to name. Cleared on every poll whose check read
+# succeeds, so a set from an earlier poll or an earlier head is never reported.
+ABSORBED_NAMES=""
+
 # This poll's read of the head's workflow runs (see read_unfinished_runs). Green
 # polls only, and both clear at the top of every poll, so neither outlives the
 # poll that set it.
@@ -1334,11 +1339,24 @@ emit_dequeued() {
 # state rather than fixed. Every check row is green to the watcher by the time
 # either is reached, but on UNSTABLE GitHub reports a non-passing commit status
 # for the same head, and a fixed "all checks are green" four lines under that
-# header leaves the reader to pick which to believe. The two causes cannot be
-# told apart from here, so this names both and refuses to pick, like
-# unchecked_detail, and hands over the command that separates them.
+# header leaves the reader to pick which to believe. Unless this poll absorbed
+# a failure, the two causes cannot be told apart from here, so this names both
+# and refuses to pick, like unchecked_detail, and hands over the command that
+# separates them.
 ready_summary() {
-	if [[ "$MERGE" == "UNSTABLE" ]]; then
+	# This poll absorbed a failure, so the first cause is not a guess. The
+	# names are check names, which a fork can write, echoed as `Failed checks:`
+	# echoes them.
+	if [[ "$MERGE" == "UNSTABLE" && -n "$ABSORBED_NAMES" ]]; then
+		echo "Every check row reported here is green, but GitHub reports a"
+		echo "non-passing commit status for this head (mergeStateStatus UNSTABLE)."
+		echo "Absorbed as advisory: ${ABSORBED_NAMES}"
+		echo "Those failed, but their workflow run concluded success"
+		echo "(continue-on-error), so this watcher counts them as passing. They are"
+		echo "the likely cause; a run registered after these rows were read is the"
+		echo "other. Rule it out with: gh run list --commit ${HEAD_SHA}"
+		echo "If nothing is still running, the PR is mergeable as it stands."
+	elif [[ "$MERGE" == "UNSTABLE" ]]; then
 		echo "Every check row reported here is green, but GitHub reports a"
 		echo "non-passing commit status for this head (mergeStateStatus UNSTABLE)."
 		echo "The two causes look identical from here:"
@@ -1721,6 +1739,7 @@ main() {
 			local confirmed_green=0 unchecked=0
 		else
 			CHECKS_UNREAD=0
+			ABSORBED_NAMES=""
 			local fail_count=0 pending_count=0 pass_count=0
 			local failed_names="" failed_links="" pending_links=""
 			if [[ -n "$checks" ]]; then
@@ -1761,6 +1780,7 @@ main() {
 			# stderr so the task log records it without waking anyone.
 			if (( fail_count > 0 )) && failures_absorbed "$failed_links"; then
 				warn "failing checks absorbed by continue-on-error (workflow run concluded success): ${failed_names}"
+				ABSORBED_NAMES="$failed_names"
 				pass_count=$(( pass_count + fail_count ))
 				fail_count=0
 				failed_names=""
