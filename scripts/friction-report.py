@@ -159,6 +159,13 @@ NUDGE_TARGET = re.compile(r'bash "[^"]*pr-sentinel-watch\.sh" (\S+)')
 # directory the watcher is launched from. Anchored: this reads a whole target.
 PR_URL = re.compile(r'\Ahttps://github\.com/[^/\s]+/[^/\s]+/pull/([1-9][0-9]*)/?\Z')
 
+# A report's `PR:` line is the URL `gh pr view` returns, on whatever host `gh`
+# serves, GitHub Enterprise included. Only reports widen: the watcher refuses
+# any other host's URL as its argument, so a nudge or launch naming one is not
+# a PR it watches.
+REPORT_PR_URL = re.compile(
+    r'\Ahttps://[^/\s]+/[^/\s]+/[^/\s]+/pull/([1-9][0-9]*)/?\Z')
+
 # The Stop hook's backstop block — the authoritative record of a nudge that was
 # NOT followed, since it fires only on an open PR with no live watcher. R3
 # predates the Stop hook (R1); without this line the follow-through rate has
@@ -180,6 +187,12 @@ def target_pr(target):
         return target
     m = PR_URL.match(target)
     return m.group(1) if m else None
+
+
+def report_pr(target):
+    """The PR number a watcher report's `PR:` line names, or None."""
+    m = REPORT_PR_URL.match(target.strip('"\''))
+    return m.group(1) if m else target_pr(target)
 
 
 # A `Read` renders the task-output file with `<lineno>\t` prefixes; a `cat`
@@ -360,7 +373,7 @@ def find_headers(text):
         if not m:
             continue
         m_pr = EVENT_PR.match(lines[i + 1]) if i + 1 < len(lines) else None
-        pr = target_pr(m_pr.group(1)) if m_pr else None
+        pr = report_pr(m_pr.group(1)) if m_pr else None
         body = []
         for j in range(i, min(len(lines), i + REPORT_LINES)):
             if j > i and EVENT_HEADER.match(lines[j]):
