@@ -553,6 +553,11 @@ def _report_signature(text):
     return (event, _failed_set(fm.group(1) if fm else ''), sm.group(1))
 
 
+# The `, ` between two checks on a `Failed checks:` line: the one that follows
+# a check's closing bucket.
+_FAILED_SEP_RE = re.compile(r'(?:(?<=\(fail\))|(?<=\(cancel\))), ')
+
+
 def _failed_set(line):
     """The `Failed checks:` line as an order-independent key.
 
@@ -561,12 +566,14 @@ def _failed_set(line):
     not stable across polls — so two runs over one unchanged head could differ
     by order alone and never compare equal (Q45).
 
-    Splitting on `, ` does not recover the individual checks, because a name
-    can contain that separator (`trivy (agc, 1) (fail)`). It does not need to:
-    two renderings of one set yield the same fragments in a different order, so
-    comparing them as a sorted multiset answers the equality question this
-    signature asks. It is not a parse, and nothing downstream treats it as one."""
-    return tuple(sorted(p for p in line.strip().split(', ') if p))
+    A name can contain the `, ` the line is joined with (a matrix leg renders
+    as `trivy (agc, 1) (fail)`), so the split is taken only after a check's
+    closing bucket, `(fail)` or `(cancel)` — the only two the watcher joins.
+    A bare split cut `trivy (agc, 1)` into fragments that a different set
+    could contain, and `_repeated_event`'s containment test then dampened a
+    set that had lost a check (Q53). Reports from every watcher version carry
+    the bucket, so this needs no format change."""
+    return tuple(sorted(p for p in _FAILED_SEP_RE.split(line.strip()) if p))
 
 
 def _repeated_event(sigs):
@@ -581,8 +588,8 @@ def _repeated_event(sigs):
     Requiring equality re-blocked every one of them. A set that lost a member
     is not a repeat — a re-run cleared something, and that is new state.
 
-    The containment test runs over `_failed_set`'s fragments, not parsed check
-    names; a set contained in another has its fragments contained too."""
+    The containment test runs over `_failed_set`'s checks, which is why that
+    split has to recover whole checks rather than fragments of their names."""
     for j, (event, failed, head) in enumerate(sigs):
         later = collections.Counter(failed)
         for e, f, h in sigs[:j]:

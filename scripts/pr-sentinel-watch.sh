@@ -1825,12 +1825,10 @@ main() {
 					case "$bucket" in
 						fail|cancel)
 							fail_count=$((fail_count + 1))
-							# A display string, not a list: a check name can
-							# carry ", " itself (a matrix leg renders as
-							# `trivy (agc, 1)`), so splitting this line does not
-							# recover the checks. Every reader compares it whole
-							# or as fragments (the Stop hook's `_failed_set`); a
-							# reader needing the checks needs its own field.
+							# A check name can carry ", " itself (a matrix leg
+							# renders as `trivy (agc, 1)`), so a reader splits
+							# only where ", " follows a closing "(fail)" or
+							# "(cancel)", as the Stop hook's `_failed_set` does.
 							failed_names="${failed_names:+$failed_names, }${name} (${bucket})"
 							failed_links="${failed_links}${link}"$'\n'
 							;;
