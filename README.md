@@ -209,6 +209,7 @@ When the session tries to end its turn with an unwatched open PR, it **blocks th
 | --- | --- |
 | opened a PR this session (or watched one), **no** live watcher, PR not handed off | **block once** — launch the watcher for `#N` |
 | the watcher has reported the **same** terminal event twice (`check_failure`, `conflict`, `behind`, `dequeued`, or `base_fixed` at the same head commit — or a `timeout` that followed a `base_failure` notice, or a `repeat_failure` or `repeat_report` notice, which counts as the event that notice names), with no failed check gone from the later report (one that only *grew* still counts) | **allow + warn** — nothing has been pushed, so stop nagging; a non-blocking notice naming the event keeps the PR visible |
+| the watcher's **latest** report is a heal event — `conflict`, `behind`, `base_fixed`, `dequeued`, or a `timeout` that followed a `base_failure` notice — and **no `git push`** has run in this session since that report arrived | **allow + warn** — the heal is usually committed and waiting on the project's gate, so a relaunch would only re-report it; `check_failure` is not on this list and still needs two reports |
 | the hook already blocked over this PR once and **no watcher has been launched since** | **allow + warn** — the ask was made and not acted on; repeating it cannot help a session that has no move here |
 | a launched watcher hasn't reported completion yet (still running) | silent (already covered) |
 | another tool's PR watch is running, **no** live pr-sentinel watcher | **block once** — a foreign watch covers merge state and need not report check conclusions at all, so the ask stands; the block names the script it found rather than saying nothing is watching |
@@ -222,10 +223,13 @@ When the session tries to end its turn with an unwatched open PR, it **blocks th
 | unreadable transcript / any uncertainty | silent (fail-open) |
 | `PR_SENTINEL_DISABLE=1` set | silent (disabled) |
 
-The two dampening rows are what stop a livelock when nothing is moving.
+The three dampening rows are what stop a livelock when nothing is moving.
 The first covers a watcher that keeps reporting the same thing: every event it covers asks the session to change the PR and push, so a second report at the *same head commit* proves nothing was pushed in between.
 The failed checks are compared as a set — GitHub's ordering is not stable between polls, so two reports of one unchanged state can list the same checks in different orders.
-The second covers the case with no watcher report at all — the hook asked for a watcher, none was launched, and the turn is ending again.
+The second spares a heal event that second report: the session's own transcript showing no `git push` since the first stands in for the unmoved head.
+Any command that runs `git … push` counts, a deletion or a failed push included, so a doubtful case blocks.
+A push made through a wrapper (`make push`, a script) or from outside the session leaves no such command, and gets the warning where a relaunch would have earned a block.
+The third covers the case with no watcher report at all — the hook asked for a watcher, none was launched, and the turn is ending again.
 Either way the session gets one block to act; after that the hook allows the stop with a warning rather than re-blocking forever.
 It never *silently* walks away.
 
@@ -240,7 +244,7 @@ The shapes that reach it differ, and the notice says which one it is:
 - **`conflict` / `behind` / `dequeued`** — usually the opposite.
   The session has already healed the branch and committed it, and is waiting on the project's local gate before pushing, so the remote head *cannot* have moved yet.
   A relaunch here has no move available at all.
-- **`base_failure` then `timeout`** — the failure is inherited from the base branch and stayed red there for the whole watch budget, twice.
+- **`base_failure` then `timeout`** — the failure is inherited from the base branch and stayed red there for the whole watch budget.
   Nothing here is the session's to fix; a relaunch would wait out another identical budget.
 - **no watcher launched since the ask** — either the PR is still open and yours and the watcher is the move, or another session has already concluded it and there is nothing to do.
 
