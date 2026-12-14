@@ -161,7 +161,9 @@ WRAPPER_CORPUS = (
     'exec -a x git push origin feat',
     'nohup git push origin feat',
     'nohup FOO=1 git push origin feat',
-    'FOO=1 env BAR=2 nohup command git push origin feat',
+    # `command` first: it is a builtin, so `nohup command` finds nothing to
+    # exec on Linux.
+    'FOO=1 command env BAR=2 nohup git push origin feat',
     'if true; then env git push origin feat; fi',
     'command gh pr checks 1 --watch',
     'env GH_TOKEN=x gh run watch 5',
