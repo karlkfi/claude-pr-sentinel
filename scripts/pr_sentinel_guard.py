@@ -223,13 +223,21 @@ _ASSIGNMENT_RE = re.compile(r'\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z', re.S)
 
 
 def _strip_env_prefix(argv):
-    """Drop leading reserved words and NAME=VALUE assignments so `then
-    GH_TOKEN=x gh run watch` still resolves to `gh` (Q73)."""
-    argv = tokenize.split_reserved(argv)[1]
+    """Drop leading reserved words, wrappers and NAME=VALUE assignments so
+    `then GH_TOKEN=x gh run watch` (Q73) and `env gh run watch` (Q84) still
+    resolve to `gh`."""
+    argv = tokenize.split_command(argv)[1]
     i = 0
     while i < len(argv) and _ASSIGNMENT_RE.match(argv[i]):
         i += 1
     return argv[i:]
+
+
+# Words that open a compound command. bash stops looking for reserved words at
+# an assignment, so `PR_SENTINEL_OVERRIDE=why while …` is a syntax error that
+# runs nothing (Q85, measured under bash 5.3.15).
+COMPOUND_OPENERS = frozenset((
+    'while', 'until', 'if', 'for', 'select', 'case', '{', 'function'))
 
 
 def inline_override(command):
@@ -242,12 +250,18 @@ def inline_override(command):
     Bash call, so the inline prefix is the only reachable form of the escape
     hatch — and the one `build_reason` names. Only a real leading assignment
     counts: the name as an argument (`echo PR_SENTINEL_OVERRIDE=x && gh run
-    watch`) does not, and neither does an empty value."""
+    watch`) does not, and neither does an empty value, nor a prefix in front
+    of `while` or `if`, which bash rejects: the deny then stands, and its
+    advice names the form bash runs (Q85)."""
     for group in simple_commands(command):
-        for word in tokenize.split_reserved(group)[1]:
+        words = tokenize.split_reserved(group)[1]
+        i = 0
+        while i < len(words) and _ASSIGNMENT_RE.match(words[i]):
+            i += 1
+        if i < len(words) and words[i] in COMPOUND_OPENERS:
+            continue
+        for word in words[:i]:
             m = _ASSIGNMENT_RE.match(word)
-            if not m:
-                break
             if m.group(1) == 'PR_SENTINEL_OVERRIDE' and m.group(2).strip():
                 return m.group(2)
     return ''
@@ -619,8 +633,9 @@ def classify_poll(command):
         if _is_gh_run_watch(group):
             return 'gh_run_watch'
         # The second read takes `while` after an assignment too. bash rejects
-        # that string, but it is the shape `build_reason`'s override advice
-        # produces for a loop, and the guard has always read it as one.
+        # that string, but the override advice taught it until Q85, so it is
+        # denied with advice naming the form bash runs rather than let through
+        # to a syntax error.
         loop_words = (tokenize.split_reserved(group)[0]
                       + tokenize.split_reserved(_strip_env_prefix(group))[0])
         if {'while', 'until'} & set(loop_words):
@@ -647,6 +662,9 @@ def build_reason(shape):
     watcher = os.path.join(plugin_root, 'scripts', 'pr-sentinel-watch.sh') \
         if plugin_root else 'scripts/pr-sentinel-watch.sh'
     desc = _SHAPE_DESC.get(shape, 'this command foreground-polls CI')
+    example = ('while …; do PR_SENTINEL_OVERRIDE="why this once" '
+               'gh pr checks <PR>; sleep 30; done' if shape == 'sleep_loop'
+               else 'PR_SENTINEL_OVERRIDE="why this once" <command>')
     return (
         f'pr-sentinel: refusing to foreground-poll CI — {desc}. Launch the '
         f'PR Sentinel watcher as a BACKGROUND task (run_in_background) instead:\n'
@@ -664,8 +682,12 @@ def build_reason(shape):
         f'or give a polling loop to the Monitor tool, bounded by its '
         f'timeout_ms; only a foreground call is denied.\n'
         f'If you genuinely need this one command, re-run it with an inline '
-        f'PR_SENTINEL_OVERRIDE=<reason> prefix on the command itself '
-        f'(PR_SENTINEL_OVERRIDE="why this once" <command>).'
+        f'PR_SENTINEL_OVERRIDE=<reason> prefix on the gh command itself: '
+        f'{example}. Inside a loop or an `if`, the prefix goes on the gh '
+        f'command wherever it sits, in the body or the condition (`while ! '
+        f'PR_SENTINEL_OVERRIDE=… gh pr checks <PR>; do …`), never in front '
+        f'of `while`, `until` or `if`, where bash rejects the line as a '
+        f'syntax error.'
     )
 
 

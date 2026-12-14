@@ -62,6 +62,8 @@ It reads **only** GitHub-controlled check metadata and merge state; it never rea
 | `git push` whose remote resolves to a filesystem path — `/tmp/…/remote.git`, `file://…`, or a path given in place of a remote name | silent (a scratch or bare repo, with no forge on the other end; a remote reachable over a network still nudges, whatever the hostname, since `gh` serves GitHub Enterprise under its own) |
 | `cd ../scratch && git push origin …` · `git -C ../scratch push …` · `git --git-dir ../scratch/.git push …` | classified in the repository the push runs in — its remote, tags and default branch are read there, not in the session's directory. A directory the hook can't name (`cd "$DIR"`, `cd -`, `popd`) skips those reads and **nudges**, and so does any `cd` in a command holding a subshell, `$(…)`, pipe or `&` — a `cd` there may not move the shell that pushes |
 | `if …; then git push …; fi` · `for …; do git push …; done` · `{ git push …; }` · `! git push …` · `time git push …` | classified like the bare `git push` — a reserved word opening a command is not its command word, and the same goes for a `cd` (`if cd ../scratch; then git push …`). A `cd` in a branch, a loop body or a function body, or behind `coproc`, may never have run in the shell that pushes, so after one the push's directory is unknown and it **nudges** |
+| `command git push …` · `env FOO=1 git push …` · `exec git push …` · `nohup git push …` | classified like the bare `git push` — a wrapper and its options are stepped over, and an assignment after `env` reads like one in front. `env` and `nohup` run the next word as a separate process, so `env cd …` moves nothing. `command -v` / `-V` only look the word up, and `env -S` / `env -C` hide the command or its directory, so those are silent. `sudo`, `xargs`, `nice` and `timeout` are not read through |
+| `f() { git push …; }` · `function f { git push …; }` where nothing else in the command names `f` | silent (a function body runs only when the function is called). Once `f` appears anywhere else — `f`, `eval f`, `$(f)`, `trap f EXIT`, a call from another function that is itself named, even `echo f` — it is classified like the bare push |
 | `gh pr view 12` · `gh pr list` · `git status` | silent (not a push/create) |
 | any command with `PR_SENTINEL_DISABLE=1` set | silent |
 
@@ -75,8 +77,9 @@ Unlike the advisory nudge, a deny is *enforced* — the command never runs.
 | --- | --- |
 | `gh pr checks --watch` (or `-w`) | **deny** — launch the background watcher instead |
 | `gh run watch` | **deny** — launch the background watcher instead |
-| either of the above behind a reserved word — `if …; then gh pr checks --watch; fi`, `while gh run watch …` | **deny** — the reserved word is not the command word |
+| either of the above behind a reserved word — `if …; then gh pr checks --watch; fi`, `while gh run watch …` — or a wrapper — `command gh pr checks --watch`, `env GH_TOKEN=… gh run watch` | **deny** — neither the reserved word nor the wrapper is the command word |
 | `while …; do … sleep …; done` / `until …; do … sleep …; done` **that runs `gh`** | **deny** — hand-rolled poll loop |
+| any of the above, or a `gh pr create`, inside a function the command defines and names nowhere else (`f() { gh pr checks --watch; }`) | allow (nothing runs). Once the command names it anywhere else (`f() { …; }; f`, `eval f`, `$(f)`), it is read as the poll or create it runs |
 | any of the above submitted with `run_in_background`, or as a `Monitor` script | allow (deferred — neither can block the session) |
 | any of the above with an inline `PR_SENTINEL_OVERRIDE=<reason>` prefix (or the variable set in the session env) | **allow** (deferred to normal permissions) |
 | `bash …/pr-sentinel-watch.sh N` (the plugin's own watcher), optionally with leading `PR_SENTINEL_*=…` assignments | **allow** — auto-approved (no base Bash prompt), gated by `PR_SENTINEL_AUTOALLOW` |
@@ -101,7 +104,7 @@ Unlike the advisory nudge, a deny is *enforced* — the command never runs.
 | a bare `sleep N` (no loop) · unrecognised shape | allow (fail-open — never deny when unsure) |
 
 The deny is a hard **deny**, not an `ask` — even in `bypassPermissions` mode — so a headless run self-corrects instead of stalling on an unanswerable prompt.
-Prefix the command with `PR_SENTINEL_OVERRIDE=<reason>` to allow one legitimate poll (see [Configuration](#configuration)).
+Prefix the `gh` command with `PR_SENTINEL_OVERRIDE=<reason>` to allow one legitimate poll — inside a loop, never in front of `while` (see [Configuration](#configuration)).
 
 It reaches only as far as the harm it names — blocking the session and burning idle tokens.
 A call submitted with `run_in_background` does neither, so it is never denied, and neither is a `Monitor` script.
@@ -465,6 +468,9 @@ It is read from two places:
 - **inline on the command** — `PR_SENTINEL_OVERRIDE="watcher can't reach this run" gh run watch 123`.
   The prefix may sit on any link of a chain (`mkdir -p out && PR_SENTINEL_OVERRIDE=… gh run watch 123 > out/log`), and redirects, pipes, and other env assignments around it don't hide it.
   Only a real leading assignment counts — the name inside an argument (`echo PR_SENTINEL_OVERRIDE=x && gh run watch 123`) does not.
+  In a loop or an `if`, put it on the `gh` command wherever that sits, in the body (`while …; do PR_SENTINEL_OVERRIDE=… gh pr checks 123; sleep 30; done`) or the condition (`while ! PR_SENTINEL_OVERRIDE=… gh pr checks 123; do sleep 30; done`).
+  In front of `while`, `until`, `if`, `for`, `case` or `{` bash rejects the line as a syntax error, so the guard does not read a prefix there and the deny stands.
+  A separate statement before the loop (`PR_SENTINEL_OVERRIDE=…; while …`) is read too.
 - **in the session environment** — a `settings.json` `env` entry or your shell profile, for a whole session rather than one command.
 
 The inline form is the one the deny message names, because it's the only one a session can reach from inside a Bash call: a hook reads the environment Claude Code launched it with, which an `export` in some earlier Bash call never touched.

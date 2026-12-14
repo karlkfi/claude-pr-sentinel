@@ -10,7 +10,7 @@ before the other, so for that window the guard's denies tokenized commands
 differently from the nudge that pointed at them. Nothing detected the split:
 each suite exercised its own module.
 
-Three shell facts do the work here:
+Four shell facts do the work here:
 
 * **A newline separates simple commands.** Listing `\\n` in `punctuation_chars`
   is not enough on its own — shlex's default `whitespace` holds it too and eats
@@ -25,9 +25,14 @@ Three shell facts do the work here:
   never happened. `strip_heredoc_bodies` consumes each body to its delimiter so
   a classifier only ever sees shell the session actually runs.
 
-* **A reserved word is not a command word.** The groups split only on
-  operators, so `then git push` keeps its `then`. `split_reserved` is the one
-  strip every classifier reads through (Q73).
+* **A reserved word is not a command word, and neither is a wrapper.** The
+  groups split only on operators, so `then git push` keeps its `then` (Q73) and
+  `env git push` its `env` (Q84). `split_command` is the one strip every
+  classifier reads through.
+
+* **A function body runs when the function is called, not where it is
+  written.** `strip_uncalled_functions` drops the definitions the string never
+  calls (Q87), and keeps the rest: `f() { gh pr checks 5 --watch; }; f` polls.
 
 Callers differ on one point, so it is a parameter rather than a fork: what to
 do with a string shlex will not take. The guard returns nothing and defers
@@ -35,6 +40,8 @@ do with a string shlex will not take. The guard returns nothing and defers
 because an apostrophe in a heredoc PR body otherwise cost it the `gh pr create`
 on the line after.
 """
+import os
+import re
 import shlex
 
 # The operator characters that separate simple commands. shlex groups a run of
@@ -148,10 +155,206 @@ def split_reserved(argv):
     return list(argv[:i]), list(argv[i:])
 
 
+_ASSIGNMENT_RE = re.compile(r'\A[A-Za-z_][A-Za-z0-9_]*=')
+
+# Commands that run their arguments as a command (Q84), each with the short
+# options that take a value and the ones after which the wrapper runs nothing a
+# classifier can name: `command -v` only looks the word up, `env -S` hides the
+# command inside one string, and `env -C` moves it somewhere the hook cannot
+# follow. Options from bash 5.3's builtins, and from macOS and GNU `env`.
+WRAPPERS = {
+    'command': ('', 'vV'),
+    'exec': ('a', ''),
+    'nohup': ('', ''),
+    'env': ('auLPU', 'CS'),
+}
+
+# `env` and `nohup` exec a program, so a builtin after one runs in a child
+# process: `env cd x` moves nothing, and there is no `exec` binary at all.
+# `command` stays readable, since macOS ships /usr/bin/command.
+CHILD_ONLY = frozenset(('cd', 'pushd', 'popd', 'exec'))
+
+
+def strip_wrappers(argv):
+    """`argv` with each leading wrapper and its options removed, so `env FOO=1
+    nohup git push` reads as `FOO=1 git push`. Leading assignments stay in
+    front, `env`'s own among them, for the callers that read them. Comes back
+    with no command word when the wrapper runs nothing a classifier can name."""
+    out, rest, assigns, child = [], list(argv), True, False
+    while True:
+        i = 0
+        while i < len(rest) and _ASSIGNMENT_RE.match(rest[i]):
+            i += 1
+        if i and not assigns:
+            return out           # `nohup FOO=1 git` runs a command named FOO=1
+        out, rest = out + rest[:i], rest[i:]
+        word = os.path.basename(rest[0]) if rest else ''
+        if child and word in CHILD_ONLY:
+            return out
+        if word not in WRAPPERS:
+            return out + rest
+        child = child or word in ('env', 'nohup')
+        valued, inert = WRAPPERS[word]
+        i = 1
+        while i < len(rest) and rest[i].startswith('-'):
+            arg = rest[i]
+            i += 1
+            if arg == '--':
+                break
+            if arg == '-' and word != 'env':
+                i -= 1
+                break
+            if arg.startswith('--'):     # GNU env's long forms
+                name = arg[2:].split('=', 1)[0]
+                if name in ('chdir', 'split-string'):
+                    return out
+                if name in ('unset', 'argv0') and '=' not in arg:
+                    i += 1
+                continue
+            for j, c in enumerate(arg[1:], 1):
+                if c in inert:
+                    return out
+                if c in valued:
+                    i += j == len(arg) - 1   # the value is the next word
+                    break
+        rest, assigns = rest[i:], word == 'env'
+
+
+def split_command(argv):
+    """(prefix, rest): `split_reserved`, then `strip_wrappers` over the rest —
+    the command word every classifier should read."""
+    prefix, rest = split_reserved(argv)
+    return prefix, strip_wrappers(rest)
+
+
+def _separates(token):
+    """Whether an operator token ends a command, so the word after it is in
+    command position. A redirect does not: the word after `>` is a file."""
+    return (_is_operator(token) and not any(c in token for c in '<>')
+            and any(c in token for c in ';&|\n()'))
+
+
+def _body_end(tokens, j):
+    """The index just past the `{ … }` or `( … )` body opening at
+    `tokens[j]`, or None when it never closes."""
+    if j < len(tokens) and tokens[j] == '{':
+        depth, at_command = 0, True
+        for k in range(j, len(tokens)):
+            token = tokens[k]
+            if _is_operator(token):
+                at_command = _separates(token)
+                continue
+            if at_command and token in ('{', '}'):
+                depth += 1 if token == '{' else -1
+                if depth == 0:
+                    return k + 1
+            at_command = at_command and token in RESERVED_PREFIX
+    elif (j < len(tokens) and tokens[j].startswith('(')
+          and _is_operator(tokens[j])):
+        depth = 0
+        for k in range(j, len(tokens)):
+            if _is_operator(tokens[k]):
+                depth += tokens[k].count('(') - tokens[k].count(')')
+                if depth <= 0:
+                    return k + 1
+    return None
+
+
+def _function_spans(tokens):
+    """(name, start, end) for each top-level function definition —
+    `function NAME`, `NAME ()` or both, then its body — so `tokens[start:end]`
+    is the whole definition."""
+    spans, at_command, i = [], True, 0
+    while i < len(tokens):
+        token = tokens[i]
+        if _is_operator(token):
+            at_command = _separates(token)
+            i += 1
+            continue
+        nxt = tokens[i + 1:i + 3]
+        j = None
+        if at_command and token == 'function' and nxt \
+                and not _is_operator(nxt[0]):
+            j = i + 2 + (tokens[i + 2:i + 3] == ['()'])
+            name = nxt[0]
+        elif at_command and nxt[:1] == ['()']:
+            j, name = i + 2, token
+        elif at_command and nxt == ['(', ')']:
+            j, name = i + 3, token
+        while j is not None and j < len(tokens) and set(tokens[j]) == {'\n'}:
+            j += 1
+        end = _body_end(tokens, j) if j is not None else None
+        if end is None:
+            at_command = at_command and token in RESERVED_PREFIX
+            i += 1
+            continue
+        spans.append((name, i, end))
+        at_command, i = True, end
+    return spans
+
+
+def _mentioned(tokens, names):
+    """The `names` appearing as a whole word in any token. A call need not be
+    in command position — `eval f`, `trap f EXIT`, `$(f)`, `g=f; $g` all run
+    `f` — so any mention keeps a definition, and `echo f` keeps one too."""
+    found = set()
+    for name in names:
+        word = re.compile(r'(?<![\w.-])%s(?![\w.-])' % re.escape(name))
+        if any(word.search(token) for token in tokens):
+            found.add(name)
+    return found
+
+
+def strip_uncalled_functions(tokens):
+    """`tokens` without the definitions of functions the string never names
+    (Q87). A body is shell bash only runs when the function is called, so
+    `f() { gh pr checks 5 --watch; }` alone polls nothing while `…; f` does.
+    A name counts outside any definition, or inside the body of a function
+    that is itself named."""
+    spans = _function_spans(tokens)
+    if not spans:
+        return tokens
+    names = {name for name, _, _ in spans}
+
+    def without(keep):
+        out, last = [], 0
+        for name, start, end in spans:
+            if name not in keep:
+                out += tokens[last:start] + ['\n']
+                last = end
+        return out + tokens[last:]
+
+    called, reached = _mentioned(without(set()), names), set()
+    while True:
+        new = [span for span in spans
+               if span[0] in called and span not in reached]
+        if not new:
+            return without(called)
+        for name, start, end in new:
+            reached.add((name, start, end))
+            body = tokens[start:end]
+            called |= _mentioned(body, names - {name})
+
+
+def _groups(tokens):
+    groups, cur = [], []
+    for token in tokens:
+        if _is_operator(token):
+            if cur:
+                groups.append(cur)
+            cur = []
+        else:
+            cur.append(token)
+    if cur:
+        groups.append(cur)
+    return groups
+
+
 def simple_commands(command, lenient=False):
     """Split a bash command string into simple commands — a list of argv lists
     — on the operators that separate them (`&&`, `||`, `|`, `;`, `(`, `)`,
-    redirects, newlines), with heredoc bodies removed.
+    redirects, newlines), with heredoc bodies and uncalled function bodies
+    removed.
 
     `lenient` picks what an unbalanced quote costs: False returns `[]` so the
     caller defers on the whole string, True retries line by line.
@@ -162,14 +365,4 @@ def simple_commands(command, lenient=False):
         if not lenient:
             return []
         tokens = lex_by_line(command)
-    groups, cur = [], []
-    for token in strip_heredoc_bodies(tokens):
-        if _is_operator(token):
-            if cur:
-                groups.append(cur)
-            cur = []
-        else:
-            cur.append(token)
-    if cur:
-        groups.append(cur)
-    return groups
+    return _groups(strip_uncalled_functions(strip_heredoc_bodies(tokens)))
