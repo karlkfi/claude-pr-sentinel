@@ -269,7 +269,8 @@ class WrapperOptions(unittest.TestCase):
         for command in ('env -i git push', 'env - git push', 'command -p git push',
                         'env -iu X git push', 'env --unset X git push',
                         'env --unset=X git push', 'exec -cla x git push',
-                        'command -- git push', '/usr/bin/env git push'):
+                        'command -- git push', '/usr/bin/env git push',
+                        'env -a x git push', 'env --argv0 x git push'):
             self.assertEqual(self.strip(command), ['git', 'push'], command)
 
     def test_env_assignments_stay_in_front(self):
@@ -279,7 +280,8 @@ class WrapperOptions(unittest.TestCase):
     def test_a_wrapper_running_nothing_namable_leaves_no_command(self):
         for command in ('command -v git push', 'command -pV git',
                         'env -C dir git push', 'env --chdir=dir git push',
-                        'env -S git_push', 'exec', 'env FOO=1'):
+                        'env -S git_push', 'exec', 'env FOO=1',
+                        'env cd x', 'nohup exec git push'):
             self.assertFalse(
                 [w for w in self.strip(command) if '=' not in w], command)
 

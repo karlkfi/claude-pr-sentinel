@@ -162,8 +162,13 @@ WRAPPERS = {
     'command': ('', 'vV'),
     'exec': ('a', ''),
     'nohup': ('', ''),
-    'env': ('uLPU', 'CS'),
+    'env': ('auLPU', 'CS'),
 }
+
+# `env` and `nohup` exec a program, so a builtin after one runs in a child
+# process: `env cd x` moves nothing, and there is no `exec` binary at all.
+# `command` stays readable, since macOS ships /usr/bin/command.
+CHILD_ONLY = frozenset(('cd', 'pushd', 'popd', 'exec'))
 
 
 def strip_wrappers(argv):
@@ -171,7 +176,7 @@ def strip_wrappers(argv):
     nohup git push` reads as `FOO=1 git push`. Leading assignments stay in
     front, `env`'s own among them, for the callers that read them. Comes back
     with no command word when the wrapper runs nothing a classifier can name."""
-    out, rest, assigns = [], list(argv), True
+    out, rest, assigns, child = [], list(argv), True, False
     while True:
         i = 0
         while i < len(rest) and _ASSIGNMENT_RE.match(rest[i]):
@@ -180,8 +185,11 @@ def strip_wrappers(argv):
             return out           # `nohup FOO=1 git` runs a command named FOO=1
         out, rest = out + rest[:i], rest[i:]
         word = os.path.basename(rest[0]) if rest else ''
+        if child and word in CHILD_ONLY:
+            return out
         if word not in WRAPPERS:
             return out + rest
+        child = child or word in ('env', 'nohup')
         valued, inert = WRAPPERS[word]
         i = 1
         while i < len(rest) and rest[i].startswith('-'):
@@ -196,7 +204,7 @@ def strip_wrappers(argv):
                 name = arg[2:].split('=', 1)[0]
                 if name in ('chdir', 'split-string'):
                     return out
-                if name == 'unset' and '=' not in arg:
+                if name in ('unset', 'argv0') and '=' not in arg:
                     i += 1
                 continue
             for j, c in enumerate(arg[1:], 1):
