@@ -629,6 +629,169 @@ class TestNearMisses(TranscriptCase):
         self.assertEqual(1, self.report()["denies_near_miss"])
 
 
+def with_uuid(rec, uuid):
+    """`rec` carrying the `uuid` Claude Code gives every record, which a fork's
+    copy of its parent's record keeps."""
+    return dict(rec, uuid=uuid)
+
+
+class TestRepeatedRecords(TranscriptCase):
+    """A repeated `uuid` is skipped across the run before dispatch; the
+    follow-through join still reads every copy, so it cannot depend on which
+    file the walk reaches first."""
+
+    def collect(self, reverse=False):
+        paths = sorted((str(p) for p in self.root.glob("**/*.jsonl")),
+                       reverse=reverse)
+        return fr.build_report(fr.collect(paths, None, ""))
+
+    def parent(self):
+        return [with_uuid(rec_nudge(NUDGE_CREATE), "u-nudge"),
+                with_uuid(rec_launch(PR_41_URL), "u-launch"),
+                with_uuid(rec_result(report_text("ready", PR_41_URL)),
+                          "u-event"),
+                with_uuid(rec_guard_allow(), "u-allow"),
+                with_uuid(rec_bash("PR_SENTINEL_OVERRIDE=x gh pr create"),
+                          "u-override"),
+                with_uuid(rec_stop_block(STOP_REASON), "u-stop")]
+
+    def test_a_record_repeated_in_one_file_counts_once(self):
+        self.write(self.parent() + self.parent())
+        r = self.report()
+        self.assertEqual(
+            (1, 1, 1, 1, 1, 1),
+            (r["nudges_total"], r["launches"], r["events_total"],
+             r["guard_total"], r["overrides"], r["stop_blocks"]))
+
+    def test_a_forks_copy_of_its_parent_counts_once(self):
+        self.write(self.parent())
+        self.write(self.parent() + [with_uuid(rec_nudge(NUDGE_PUSH), "u-own")])
+        r = self.report()
+        self.assertEqual(
+            (2, 1, 1, 1, 1, 1),
+            (r["nudges_total"], r["launches"], r["events_total"],
+             r["guard_total"], r["overrides"], r["stop_blocks"]))
+        self.assertEqual((1, 1), (r["answered"], r["paired"]))
+
+    def test_a_fork_made_only_of_copies_is_still_a_session(self):
+        """Which of the two holds the first copy depends on the walk, so a
+        count that dropped the all-copies file would drop the parent instead
+        in the other order."""
+        self.write(self.parent())
+        self.write(self.parent())
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.assertEqual(2, self.collect(reverse)["sessions"])
+
+    def test_a_fork_rereading_a_copied_report_counts_it_once_either_way(self):
+        """The fork holds its parent's read of a report and reads the same
+        report again itself, under a new uuid. The skipped copy still enters
+        the fork's body dedup, or the count turns on which file is walked
+        first."""
+        text = report_text("ready", PR_41_URL)
+        self.write([with_uuid(rec_result(text), "u-parent-read")])
+        self.write([with_uuid(rec_result(text), "u-parent-read"),
+                    with_uuid(rec_result(numbered(text)), "u-fork-read")])
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.assertEqual(1, self.collect(reverse)["events_total"])
+
+    def test_a_fork_rereading_before_its_copy_counts_it_once_either_way(self):
+        """The same, with the fork's own read ahead of the copy: a skip that
+        still feeds the fork's body dedup counts two in one order and one in
+        the other, which is what the corpus showed."""
+        text = report_text("ready", PR_41_URL)
+        self.write([with_uuid(rec_result(text), "u-parent-read")])
+        self.write([with_uuid(rec_result(numbered(text)), "u-fork-read"),
+                    with_uuid(rec_result(text), "u-parent-read")])
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.assertEqual(1, self.collect(reverse)["events_total"])
+
+    def test_two_reports_in_one_record_are_two_events(self):
+        """A notice and the final event share an output file, so one tool
+        result carries both under one uuid."""
+        text = (report_text("ready_watching", "41") + "\n"
+                + report_text("conflict", "41"))
+        self.write([with_uuid(rec_result(text), "u-both")])
+        self.write([with_uuid(rec_result(text), "u-both")])
+        r = self.report()
+        self.assertEqual({"ready_watching": 1, "conflict": 1},
+                         dict(r["events"]))
+
+    def test_two_sessions_reading_one_report_count_twice(self):
+        """No uuid links them, so each session's read is its own event."""
+        text = report_text("ready", PR_41_URL)
+        self.write([with_uuid(rec_result(text), "u-a"),
+                    with_uuid(rec_result(text), "u-a2")])
+        self.write([with_uuid(rec_result(text), "u-b")])
+        self.assertEqual(2, self.report()["events_total"])
+
+    def test_a_fork_repeating_a_copied_deny_counts_it_once_either_way(self):
+        reason = hook_error(guard.build_reason("gh_run_watch"))
+        call = rec_bash("gh run watch 1", background=False)
+        self.write([with_uuid(call, "u-call"),
+                    with_uuid(rec_guard_deny(reason), "u-deny")])
+        self.write([with_uuid(call, "u-call"),
+                    with_uuid(rec_guard_deny(reason), "u-deny"),
+                    with_uuid(rec_guard_deny(reason), "u-deny-again")])
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.assertEqual(1, self.collect(reverse)["denies"])
+
+    def test_a_filter_keeps_the_copy_it_matches_either_way(self):
+        """A fork that cd'd into a subdirectory writes that cwd on its copy, so
+        --repo naming the subdirectory matches only the copy. Claiming the uuid
+        before the filter let the parent's filtered-out record shadow it."""
+        sub = CWD + "/sub"
+        self.write([with_uuid(rec_nudge(NUDGE_CREATE), "u-nudge")])
+        self.write([with_uuid(rec_nudge(NUDGE_CREATE, cwd=sub), "u-nudge"),
+                    with_uuid(rec_launch(PR_41_URL, cwd=sub), "u-launch")])
+        paths = sorted(str(p) for p in self.root.glob("**/*.jsonl"))
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                r = fr.build_report(fr.collect(
+                    paths[::-1] if reverse else paths, None, "demo-repo/sub"))
+                self.assertEqual((1, 1, 1), (r["nudges_total"],
+                                             r["launches"], r["answered"]))
+
+    def test_a_record_with_no_uuid_is_never_skipped(self):
+        """Older records, and every fixture above this class, carry none."""
+        rec = rec_nudge(NUDGE_CREATE)
+        self.write([rec, rec])
+        self.assertEqual(2, self.report()["nudges_total"])
+
+    def test_a_fork_answering_its_parents_nudge_is_answered_either_way(self):
+        """The parent was nudged and launched nothing; the fork launched. A
+        skip alone keeps the nudge in whichever file is walked first, so one
+        order reads answered and the other unanswered."""
+        self.write([with_uuid(rec_nudge(NUDGE_CREATE), "u-nudge")])
+        self.write([with_uuid(rec_nudge(NUDGE_CREATE), "u-nudge"),
+                    with_uuid(rec_launch(PR_41_URL), "u-fork-launch")])
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                r = self.collect(reverse)
+                self.assertEqual((1, 1, 1), (r["nudges_total"], r["answered"],
+                                             r["paired"]))
+
+    def test_an_unanswered_nudge_copied_into_a_fork_scores_once(self):
+        self.write([with_uuid(rec_nudge(NUDGE_CREATE), "u-nudge")])
+        self.write([with_uuid(rec_nudge(NUDGE_CREATE), "u-nudge")])
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                r = self.collect(reverse)
+                self.assertEqual((0, 1), (r["answered"], r["unanswered"]))
+
+    def test_reading_another_sessions_output_is_that_sessions_own_record(self):
+        """Why test_dedup_is_scoped_to_one_session stays: a session that reads
+        another's watcher output writes a tool result of its own, under a new
+        uuid, so the uuid skip leaves both and the body dedup stays per file."""
+        text = report_text("ready", "41")
+        self.write([with_uuid(rec_result(text), "u-a")])
+        self.write([with_uuid(rec_result(text), "u-b")])
+        self.assertEqual(2, self.report()["events_total"])
+
+
 # --- follow-through ----------------------------------------------------------
 
 class TestFollowThrough(TranscriptCase):

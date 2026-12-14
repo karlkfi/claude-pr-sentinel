@@ -844,6 +844,9 @@ It is never zero in practice, mostly because a partial read of a report leaves i
 Under the guard decisions, a near miss is an error carrying `pr-sentinel: refusing` that no deny was read from, and a non-zero count there usually means the deny matcher needs updating.
 The watcher-events section is printed whenever a watcher was launched, even at zero, so a missing section is never what tells you events stopped.
 
+A forked session's transcript begins with a copy of its parent's records, so every count skips a record it has already read in another transcript.
+Follow-through still credits a fork's own launch to the nudge it copied from its parent, and scores that nudge once.
+
 Both the follow-through and guard-decision readings rest on one convention: **every string this plugin hands back to a session opens with `pr-sentinel: `** — the three deny reasons, the auto-allow, both PostToolUse nudges, the Stop block and its non-blocking notice.
 A deny leaves no other trace, so that opener is the key this report recovers it by, and foreground-guard's cross-plugin report parses the same one.
 Adding a decision branch means opening its message the same way; `tests/test_friction_report.py` fails the build otherwise.
