@@ -514,7 +514,7 @@ class ClassificationUnit(unittest.TestCase):
             for flag in ("-C " + tmp, "-c push.default=current",
                          "--git-dir " + tmp + "/.git", "--work-tree " + tmp,
                          "--namespace ns", "--config-env core.foo=HOME",
-                         "--attr-source HEAD",
+                         "--attr-source HEAD", "--shallow-file x",
                          "--exec-path=" + tmp):
                 cmd = "git " + flag + " push origin claude/foo"
                 self.assertEqual(hook.detect_action(cmd, tmp), "git_push", cmd)

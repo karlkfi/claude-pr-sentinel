@@ -68,13 +68,14 @@ def simple_commands(command):
     return tokenize.simple_commands(command, lenient=True)
 
 
-# `git`'s own options that take the next word as their value, from `man git` on
-# git 2.55.0. git reads these by exact name, never by prefix.
+# `git`'s own options that take the next word as their value, from git.c's
+# handle_options at v2.55.0 (`man git` omits `--shallow-file`). git reads these
+# by exact name, never by prefix.
 GIT_VALUE_FLAGS = frozenset((
     '-C', '-c', '--config-env', '--git-dir', '--work-tree', '--namespace',
-    '--attr-source',
+    '--attr-source', '--shallow-file',
 ))
-# Options git answers and then exits, so no subcommand after one runs. A bare
+# Options git acts on in place of the subcommand, so none after one runs. A bare
 # `--exec-path` prints the path; `--exec-path=<dir>` goes on to the subcommand.
 GIT_EXIT_FLAGS = frozenset((
     '-h', '--help', '-v', '--version', '--exec-path', '--html-path',
