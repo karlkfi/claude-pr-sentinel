@@ -172,6 +172,27 @@ WRAPPER_CORPUS = (
     'env FOO=1 gh pr create --fill',
 )
 
+# Q87: a function body runs only when the function is called.
+FUNCTION_CORPUS = (
+    'function f { gh pr checks 1 --watch; }',
+    'function f { gh pr create --fill; }',
+    'f() { gh pr create --fill; }',
+    'f() { gh pr checks 1 --watch; }; f',
+    'function f { git push origin feat; }',
+    'function f() { git push origin feat; }; f',
+    'f() { git push origin feat; }\nf',
+    'f () { git push origin feat; }; FOO=1 f',
+    'f() ( git push origin feat )',
+    'f() ( git push origin feat ); f',
+    'g() { f; }; f() { git push origin feat; }; g',
+    'g() { f; }; f() { git push origin feat; }',
+    'f() { git push origin feat; }; echo f',
+    'f() { { git push origin feat; }; }',
+    'f() { { git push origin feat; }; }; f',
+    'if true; then f() { git push origin feat; }; f; fi',
+    'f() { gh run watch 5; }; git push origin feat',
+)
+
 # Strings bash runs nothing for — a syntax error, or a quoted word it looks up
 # as a command — that still classify. The lexer has dropped the quotes and
 # never sees the syntax, so these nudge: noise, never a missed push.
@@ -179,6 +200,8 @@ RESERVED_NOISE = (
     'true | ! git push origin feat',
     "'then' git push origin feat",
     'then git push origin feat',
+    # `command` skips functions, so this looks `f` up on PATH.
+    'f() { git push origin feat; }; command f',
 )
 
 _STUB = '#!/bin/sh\necho "$(basename "$0") $*" >> "$STUB_LOG"\nexit 1\n'
@@ -232,7 +255,7 @@ class ReservedWordsAgainstBash(unittest.TestCase):
             return fh.read().splitlines()
 
     def test_the_classifiers_see_what_bash_runs(self):
-        for command in (RESERVED_CORPUS + WRAPPER_CORPUS
+        for command in (RESERVED_CORPUS + WRAPPER_CORPUS + FUNCTION_CORPUS
                         + ('git push origin feat',)):
             ran = self.ran(command)
             pushed = any(r.startswith('git push') for r in ran)
@@ -252,6 +275,13 @@ class ReservedWordsAgainstBash(unittest.TestCase):
             self.assertEqual(self.ran(command), [], repr(command))
             self.assertEqual(hook.detect_action(command, self.forge),
                              'git_push', repr(command))
+
+    def test_a_poll_loop_in_a_function_denies_only_when_called(self):
+        loop = 'f() { while true; do gh pr checks 1; sleep 0; break; done; }'
+        self.assertIsNone(guard.classify_poll(loop))
+        self.assertEqual(self.ran(loop), [])
+        self.assertEqual(guard.classify_poll(loop + '; f'), 'sleep_loop')
+        self.assertEqual(self.ran(loop + '; f'), ['gh pr checks 1'])
 
     def test_an_override_behind_then_is_read(self):
         self.assertEqual(guard.inline_override(
@@ -305,7 +335,7 @@ class CallersAgree(unittest.TestCase):
         'while true; do gh pr checks; sleep 5; done',
         'gh pr create -t "a\nb"',
         'echo "git push origin main" > note.txt',
-    ) + RESERVED_CORPUS + WRAPPER_CORPUS
+    ) + RESERVED_CORPUS + WRAPPER_CORPUS + FUNCTION_CORPUS
 
     def test_the_two_entry_points_tokenize_alike(self):
         for command in self.CORPUS:
