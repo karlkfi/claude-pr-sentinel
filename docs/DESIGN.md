@@ -471,8 +471,8 @@ One block to try; no livelock; never a *silent* walk-away.
 
 A heal event — `conflict`, `behind`, `base_fixed`, `dequeued`, or the `base_failure`-then-`timeout` signature — dampens on its **first** report, provided no Bash call in the transcript has run `git push` since that report's completion notification.
 The second report exists only to prove the remote has not moved, since the hook reads no git state; for these events the session's own commands answer the same question one relaunch sooner.
-The detection is the shared tokenizer alone, not the PostToolUse push classifier, which resolves remotes with local `git` reads: any simple command whose argv is `git … push` counts, a deletion or a failed push included, so the error is toward blocking.
-Two pushes leave no such command — one through a wrapper (`make push`, a script, a `gh` alias), and one from outside this session — and both get the warning, which still names the PR, where a relaunch would have earned a block.
+The detection is the shared tokenizer alone, not the PostToolUse push classifier, which resolves remotes with local `git` reads: any simple command carrying a `git` word followed by `push` counts — behind `timeout`, `sudo` or `xargs`, inside a `bash -c` string, a deletion, a failed push, even an `echo git push` — so the error is toward blocking.
+Three pushes leave no such command — one through a wrapper whose text has no `git push` in it (`make push`, a script, a `gh` alias), one through a shell tool other than Bash, and one from outside this session — and all get the warning, which still names the PR, where a relaunch would have earned a block.
 `check_failure` keeps the two-report rule: a failure is usually news, and acting on it is what the block is for, where a heal report usually describes work already on disk behind the gate.
 
 The failed-check set is compared as a **set**, and that is not pedantry.

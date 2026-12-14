@@ -1475,15 +1475,25 @@ class NeedsWatcherLogic(unittest.TestCase):
                         "GIT_TRACE=1 git push -f",
                         "make check && git push; echo done",
                         "if true; then git push; fi",
-                        "/usr/bin/git push origin HEAD"):
+                        "/usr/bin/git push origin HEAD",
+                        "timeout 60 git push",
+                        "sudo git push",
+                        "env FOO=1 git push",
+                        "command git push",
+                        "nohup git push &",
+                        "xargs git push < refs",
+                        'bash -c "git push"',
+                        "sh -ec 'cd r && git push'",
+                        # Errs toward blocking: naming it is enough.
+                        "echo git push"):
             with self.subTest(command=command):
                 b, _ = analyze(self._one_report(
                     conflict_report(), then=pushed(command)))
                 self.assertEqual(b, {"42"})
 
     def test_text_that_only_names_a_push_is_not_one(self):
-        for command in ("echo git push",
-                        "grep -n 'git push' README.md",
+        for command in ("grep -n 'git push' README.md",
+                        "bash -c 'echo pushed'",
                         "cat > notes.md <<'EOF'\ngit push\nEOF"):
             with self.subTest(command=command):
                 b, d = analyze(self._one_report(

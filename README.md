@@ -227,8 +227,8 @@ The three dampening rows are what stop a livelock when nothing is moving.
 The first covers a watcher that keeps reporting the same thing: every event it covers asks the session to change the PR and push, so a second report at the *same head commit* proves nothing was pushed in between.
 The failed checks are compared as a set — GitHub's ordering is not stable between polls, so two reports of one unchanged state can list the same checks in different orders.
 The second spares a heal event that second report: the session's own transcript showing no `git push` since the first stands in for the unmoved head.
-Any command that runs `git … push` counts, a deletion or a failed push included, so a doubtful case blocks.
-A push made through a wrapper (`make push`, a script) or from outside the session leaves no such command, and gets the warning where a relaunch would have earned a block.
+Any Bash command carrying `git … push` counts — behind `timeout` or `sudo`, inside `bash -c`, a deletion or a failed push included — so a doubtful case blocks.
+A push made through a wrapper whose text has no `git push` in it (`make push`, a script), through a shell tool other than Bash, or from outside the session leaves no such command, and gets the warning where a relaunch would have earned a block.
 The third covers the case with no watcher report at all — the hook asked for a watcher, none was launched, and the turn is ending again.
 Either way the session gets one block to act; after that the hook allows the stop with a warning rather than re-blocking forever.
 It never *silently* walks away.
