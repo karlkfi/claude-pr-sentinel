@@ -1225,6 +1225,50 @@ class TrialMerge(unittest.TestCase):
         self.assertIn("#7 (app.py; a trial merge conflicts", reason)
 
 
+class StalePrSameEdits(unittest.TestCase):
+    """An open PR branched before `main` moved. Diffed from this branch's fork
+    point, it carries everything `main` did since, reversed, as its own edit.
+
+    The measured case: a branch deleted the backlog row it completed, an old
+    draft predated that row's filing, and the identical-edit check reported
+    the row as an edit both had made."""
+
+    def scenario(self, ours, theirs, delete_row):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+        s = Scenario(tmp, {"app.py": numbered(80)}, {"app.py": ours})
+        s.branch_off("old", {"app.py": theirs})
+        git(s.root, "checkout", "-q", "main")
+        s._write({"docs/row.md": "a row\n"})
+        git(s.root, "add", "-A")
+        git(s.root, "commit", "-qm", "file the row")
+        git(s.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(s.root, "checkout", "-q", "feature")
+        git(s.root, "rebase", "-q", "main")
+        if delete_row:
+            git(s.root, "rm", "-q", "docs/row.md")
+            git(s.root, "commit", "-qm", "complete the row")
+        return s
+
+    def test_a_file_the_pr_predates_is_not_its_edit(self):
+        s = self.scenario(numbered(80, 60, "OURS"), numbered(80, 10, "THEIRS"),
+                          delete_row=True)
+        fork = s.oid("origin/main")
+        self.assertEqual(
+            overlap.same_edits(str(s.root), fork, "HEAD", s.oid("old")), set())
+        self.assertNotIn("docs/row.md", overlap.collisions(
+            str(s.root), fork, "HEAD", s.oid("old")))
+
+    def test_a_stale_prs_identical_edit_still_counts(self):
+        """The duplicate the check is for survives the change of base."""
+        same = numbered(80, 40, "SAME")
+        s = self.scenario(same, same, delete_row=False)
+        fork = s.oid("origin/main")
+        self.assertEqual(
+            overlap.same_edits(str(s.root), fork, "HEAD", s.oid("old")),
+            {"app.py"})
+
+
 class DenyWording(unittest.TestCase):
     """The reason has to say what the refusal rests on: a session told "edits
     lines" about edits three lines away goes looking for a collision that is

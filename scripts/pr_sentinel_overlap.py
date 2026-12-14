@@ -381,9 +381,20 @@ def merge_conflicts(root, ours, theirs):
 
 
 def same_edits(root, fork, tip, head):
-    """The paths where this branch and `head` made one identical edit."""
+    """The paths where this branch and `head` made one identical edit.
+
+    Each side is diffed from where it left the base line: this branch from
+    `fork`, `head` from its merge base with `fork`. Diffed from `fork` too, a
+    PR older than that fork carries everything the base did since, reversed,
+    as its own edit: a file this branch deletes and that PR predates reads as
+    one edit. Commits both sides carry still count, so a second PR on this
+    branch's own commits is a duplicate.
+    """
+    base = (git(root, 'merge-base', fork, head) or '').strip()
+    if not base:
+        return set()
     mine = changed_edits(root, fork, tip)
-    theirs = changed_edits(root, fork, head)
+    theirs = changed_edits(root, base, head)
     if not mine or not theirs:
         return set()
 
