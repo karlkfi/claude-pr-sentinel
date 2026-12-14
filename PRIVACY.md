@@ -60,7 +60,7 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
   `ReadDisclosure` in `tests/test_overlap.py` fails on any of those fields in a `gh` call.
   A denial names the PR **number** and the shared **paths** from your own diff; `test_the_deny_never_carries_the_prs_title` checks that a PR's title does not reach it.
 - It reads the create's own `--title` and `--body` from the command string for a `Replaces #N` / `Supersedes #N` / `Closes #N` naming an open PR this one replaces, which it leaves out of the comparison, and for a `Sibling of #N`, which it reports rather than denies.
-  That is text you are about to publish, read from the command and nowhere else: a `--body-file` is not opened (`tests/test_privacy.py` checks that the file is never read).
+  That is text you are about to publish, read from the command and nowhere else: a `--body-file` is not opened (`tests/test_privacy.py` checks that the file is never opened from Python and never named to another process).
 - Every probe **fails silent**: no `gh`, no credentials, an unresolvable base ref, or a slow call costs a missed catch, never a blocked command.
   Set `PR_SENTINEL_OVERLAP_ENABLED=false` to switch the check — and its two queries — off entirely.
   `tests/test_privacy.py` runs a create with `gh` refused, and checks that it is not denied and that the switch stops the `gh` call.
@@ -79,7 +79,7 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
   - on a poll where every check is green, how many workflow runs on the PR's head commit have not finished (`actions/runs?head_sha=`), so a queued re-run with no check row yet cannot read as green.
     The response also carries each run's name, commit message and actor; `gh`'s own query reduces it to one number on your machine, and that number is what the watcher receives;
   - a failing check's workflow run — its conclusion, and its workflow id and that workflow's latest completed `push` run on the **base branch**, to tell a failure the PR caused from one it inherited — only on a failure.
-    Of that base run the report names its id, head commit, workflow **file** (never a `run-name:` expression's rendered title, which can interpolate a commit message; `test_never_queries_comments_or_body` fails on a `gh` call naming a title), conclusion, and how long ago it started.
+    Of that base run the report names its id, head commit, workflow **file** (never a `run-name:` expression's rendered title, which can interpolate a commit message; `test_never_queries_comments_or_body` fails when a `gh` argument line, GraphQL query or `-q` filter names a title), conclusion, and how long ago it started.
     The age is computed inside the query, and the watcher receives that difference;
   - a *pending* check's workflow run — its workflow id, and how long that workflow's latest **successful** `push` run on the base branch took, so a poll never sleeps past the expected end of the run.
     The query computes the difference between the two timestamps, and the watcher receives that difference, once per run of pending checks rather than per poll.
@@ -100,8 +100,8 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
   - a failing run's step log (`gh run view --log-failed`), only on a failure.
 - The workflow-run reads above go to GitHub's Actions REST API under your own repository, and nowhere else: `actions/runs/{id}` for a single run, and `actions/workflows/{id}/runs` for that workflow's latest run on the base branch, filtered by GitHub to `push` runs (`event=push`) so a fork's pull-request run from a same-named branch is never returned.
   The ancestry read goes to the same repository's `compare/{base}...{head}` endpoint.
-- It **never** requests the PR body, PR review comments, or issue comments: `test_never_queries_comments_or_body` fails on any `gh` call naming them.
-  It reads GitHub-controlled check metadata and merge state only.
+- It **never** requests the PR body, PR review comments, or issue comments: `test_never_queries_comments_or_body` fails when a `gh` argument line, GraphQL query or `-q` filter names them.
+  Apart from the failing run's step log and the `compare` response described above, what it reads is GitHub-controlled check metadata and merge state.
 - All network traffic is between your machine and GitHub, via `gh`, under your own credentials.
   The plugin adds no other endpoint, no telemetry, and no third party.
   `gh` is the one command the watcher runs that opens a network connection, read from `scripts/pr-sentinel-watch.sh` on 2026-12-13.
@@ -119,7 +119,7 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
   On a session with an unwatched PR, `tests/test_privacy.py` records no connection attempt, no process and no file write.
 - Reads four local files, all of them paths the session itself produced: your Claude Code **session transcript** (the harness supplies the path), each **watcher's own output file** (the path is in the background task's completion notification), and, when a `gh pr create` sent its output to a log rather than to the transcript, **that log** — the path is parsed out of the create's own command string, the read is capped at 8 KiB, and a file older than the create is ignored so a reused log path cannot donate a stale PR URL.
   The fourth is the same shape one step later: when a watcher *launch* redirected the watcher's output to a log, **that log** — the path comes from the launch's own command string, the read is capped at 64 KiB (as the watcher output file's is), and a file older than the launch is ignored for the same reason.
-  Either path may be written through a shell variable, which resolves only against a literal that same command assigned — never against the hook's own environment (`test_variable_assigned_from_another_variable_is_declined` uses `$HOME`, which the hook's environment does set).
+  Either path may be written through a shell variable, which resolves only against a literal that same command assigned — never against the hook's own environment (for a watcher launch's log, `test_variable_assigned_from_another_variable_is_declined` uses `$HOME`, which the hook's environment does set).
 - A watcher's output file is a temp file this plugin does not own, and it can be reaped while the session is still running.
   When one is gone, the report is recovered **from that same transcript**: the Read tool's result for that path, or the **`Bash` command** that read it (`cat`/`tail`) together with that command's own result.
   No new file and no new path — a result counts only when its command names an output-file path the hook already learned from the harness's completion notification or the launch's own command string, so a command reading anything else contributes nothing (`test_bash_read_of_an_unrelated_file_concludes_nothing`).

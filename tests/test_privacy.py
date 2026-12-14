@@ -74,12 +74,17 @@ def opener(file, mode="r", *a, **k):
 
 builtins.open = io.open = opener
 
+# Python 3.10's pathlib holds its own reference to io.open.
+import pathlib
+if hasattr(pathlib, "_NormalAccessor"):
+    pathlib._NormalAccessor.open = staticmethod(opener)
+
 _os_open = os.open
 _WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
 def os_open(path, flags, *a, **k):
-    if flags & _WRITE and str(path) != os.devnull:
-        record("write", str(path))
+    if str(path) != os.devnull:
+        record("write" if flags & _WRITE else "read", str(path))
     return _os_open(path, flags, *a, **k)
 
 os.open = os_open
@@ -98,8 +103,10 @@ runpy.run_path(script, run_name="__main__")
 '''
 
 # What PostToolUse may run, per PRIVACY.md: reads of the local repo's refs and
-# remote configuration.
-LOCAL_GIT = {"rev-parse", "symbolic-ref", "config", "remote"}
+# remote configuration. Matched on the leading arguments, since `git config`
+# and `git remote` also write and contact remotes.
+LOCAL_GIT = (("rev-parse",), ("symbolic-ref",), ("config", "--get"),
+             ("config", "--get-all"), ("remote", "get-url"))
 
 
 def probe(script, args=(), stdin="", env=None, cwd=None):
@@ -188,14 +195,19 @@ class Hooks(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def assert_local(self, events, proc):
+    def assert_local(self, events, proc, git_reads=False):
+        """No connection and no write. No process either, unless `git_reads`,
+        which allows the PostToolUse handler's local git reads and nothing
+        else."""
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(kinds(events, "network"), [])
         self.assertEqual(kinds(events, "write"), [])
+        if not git_reads:
+            self.assertEqual(kinds(events, "exec"), [])
         for argv in kinds(events, "exec"):
             self.assertEqual(os.path.basename(argv[0]), "git", argv)
-            sub = next(a for a in argv[1:] if not a.startswith("-"))
-            self.assertIn(sub, LOCAL_GIT, argv)
+            self.assertTrue(
+                any(tuple(argv[1:1 + len(p)]) == p for p in LOCAL_GIT), argv)
 
     def test_post_tool_use_on_a_push_and_a_create(self):
         repo = Path(self.tmp.name) / "repo"
@@ -218,7 +230,7 @@ class Hooks(unittest.TestCase):
                        "transcript_path": path}
             events, proc = probe(ENTRY, stdin=json.dumps(payload),
                                  cwd=str(repo))
-            self.assert_local(events, proc)
+            self.assert_local(events, proc, git_reads=True)
             self.assertTrue(proc.stdout.strip(), command)
             self.assertNotIn("git@github.com", proc.stdout)
             execs += kinds(events, "exec")
@@ -302,6 +314,9 @@ class Hooks(unittest.TestCase):
         self.assertEqual(kinds(events, "write"), [])
         self.assertNotIn(str(body), kinds(events, "read"))
         self.assertNotIn("notes.md", " ".join(kinds(events, "read")))
+        self.assertNotIn("notes.md", " ".join(
+            arg for argv in kinds(events, "exec") for arg in argv[1:]
+            if arg != command))
         programs = [os.path.basename(a[0]) for a in kinds(events, "exec")]
         self.assertIn("gh", programs)
         events, proc = self.pre_tool_use(

@@ -3391,6 +3391,16 @@ class WatcherCase(unittest.TestCase):
                     self.assertNotIn(
                         term, low,
                         msg=f"forbidden field '{term}' in gh call: {stripped!r}")
+        # A GraphQL query and a jq filter can run over several lines, past the
+        # line that names gh, so read each quoted string whole.
+        strings = re.findall(r"(?:-f query=|-q )'([^']*)'",
+                             WATCHER.read_text(encoding="utf-8"))
+        self.assertTrue(any("mergeQueueEntry" in q for q in strings),
+                        "the GraphQL queries moved; this scan no longer reads them")
+        for text in strings:
+            for term in forbidden:
+                self.assertNotIn(term, text.lower(),
+                                 msg=f"forbidden field '{term}' in: {text!r}")
         # The metadata query lists exactly these GitHub-controlled fields. A
         # set, so a field added anywhere in the list fails here by name rather
         # than a field inserted mid-list failing on position (Q61).
