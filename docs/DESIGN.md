@@ -95,6 +95,8 @@ Proximity alone refused creates git merged cleanly, and because the override is 
 Three rules keep the merge honest.
 A conflict the fork point has as well is the PR's staleness rather than this branch's.
 An identical edit counts despite merging clean, since that is the duplicate the check exists for.
+An edit the base branch made after this branch forked is nobody's duplicate, so it is dropped from this branch's side: a PR cut later carries it as its own, and a stack whose parent was squash-merged still carries the parent's.
+Both sides stay numbered from this branch's fork, because diffing a later PR from its own fork renumbers its lines below anything the base inserted, and a real duplicate there stops matching.
 The verdict can only narrow the range result, which keeps the citation and ignore-list discounts.
 A clean merge is silent, not advisory: the clean-merging denies whose outcome was recorded were all overridden rather than folded.
 The cost is that two rewrites of one function in non-touching hunks now pass.
