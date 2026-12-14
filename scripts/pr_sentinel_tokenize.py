@@ -10,7 +10,7 @@ before the other, so for that window the guard's denies tokenized commands
 differently from the nudge that pointed at them. Nothing detected the split:
 each suite exercised its own module.
 
-Three shell facts do the work here:
+Four shell facts do the work here:
 
 * **A newline separates simple commands.** Listing `\\n` in `punctuation_chars`
   is not enough on its own — shlex's default `whitespace` holds it too and eats
@@ -29,6 +29,10 @@ Three shell facts do the work here:
   groups split only on operators, so `then git push` keeps its `then` (Q73) and
   `env git push` its `env` (Q84). `split_command` is the one strip every
   classifier reads through.
+
+* **A function body runs when the function is called, not where it is
+  written.** `strip_uncalled_functions` drops the definitions the string never
+  calls (Q87), and keeps the rest: `f() { gh pr checks 5 --watch; }; f` polls.
 
 Callers differ on one point, so it is a parameter rather than a fork: what to
 do with a string shlex will not take. The guard returns nothing and defers
@@ -223,10 +227,130 @@ def split_command(argv):
     return prefix, strip_wrappers(rest)
 
 
+def _separates(token):
+    """Whether an operator token ends a command, so the word after it is in
+    command position. A redirect does not: the word after `>` is a file."""
+    return (_is_operator(token) and not any(c in token for c in '<>')
+            and any(c in token for c in ';&|\n()'))
+
+
+def _body_end(tokens, j):
+    """The index just past the `{ … }` or `( … )` body opening at
+    `tokens[j]`, or None when it never closes."""
+    if j < len(tokens) and tokens[j] == '{':
+        depth, at_command = 0, True
+        for k in range(j, len(tokens)):
+            token = tokens[k]
+            if _is_operator(token):
+                at_command = _separates(token)
+                continue
+            if at_command and token in ('{', '}'):
+                depth += 1 if token == '{' else -1
+                if depth == 0:
+                    return k + 1
+            at_command = at_command and token in RESERVED_PREFIX
+    elif (j < len(tokens) and tokens[j].startswith('(')
+          and _is_operator(tokens[j])):
+        depth = 0
+        for k in range(j, len(tokens)):
+            if _is_operator(tokens[k]):
+                depth += tokens[k].count('(') - tokens[k].count(')')
+                if depth <= 0:
+                    return k + 1
+    return None
+
+
+def _function_spans(tokens):
+    """(name, start, end) for each top-level function definition —
+    `function NAME`, `NAME ()` or both, then its body — so `tokens[start:end]`
+    is the whole definition."""
+    spans, at_command, i = [], True, 0
+    while i < len(tokens):
+        token = tokens[i]
+        if _is_operator(token):
+            at_command = _separates(token)
+            i += 1
+            continue
+        nxt = tokens[i + 1:i + 3]
+        j = None
+        if at_command and token == 'function' and nxt \
+                and not _is_operator(nxt[0]):
+            j = i + 2 + (tokens[i + 2:i + 3] == ['()'])
+            name = nxt[0]
+        elif at_command and nxt[:1] == ['()']:
+            j, name = i + 2, token
+        elif at_command and nxt == ['(', ')']:
+            j, name = i + 3, token
+        while j is not None and j < len(tokens) and set(tokens[j]) == {'\n'}:
+            j += 1
+        end = _body_end(tokens, j) if j is not None else None
+        if end is None:
+            at_command = at_command and token in RESERVED_PREFIX
+            i += 1
+            continue
+        spans.append((name, i, end))
+        at_command, i = True, end
+    return spans
+
+
+def _command_words(tokens):
+    words = set()
+    for group in _groups(tokens):
+        rest = [w for w in split_command(group)[1]
+                if not _ASSIGNMENT_RE.match(w)]
+        if rest:
+            words.add(rest[0])
+    return words
+
+
+def strip_uncalled_functions(tokens):
+    """`tokens` without the definitions of functions the string never calls
+    (Q87). A body is shell bash only runs when the name is called, so
+    `f() { gh pr checks 5 --watch; }` alone polls nothing while `…; f` does.
+    A call counts from outside any definition, or from the body of a function
+    that is itself called."""
+    spans = _function_spans(tokens)
+    if not spans:
+        return tokens
+
+    def without(keep):
+        out, last = [], 0
+        for name, start, end in spans:
+            if name not in keep:
+                out += tokens[last:start] + ['\n']
+                last = end
+        return out + tokens[last:]
+
+    called, reached = _command_words(without(set())), set()
+    while True:
+        new = [span for span in spans
+               if span[0] in called and span not in reached]
+        if not new:
+            return without(called)
+        for span in new:
+            reached.add(span)
+            called |= _command_words(tokens[span[1]:span[2]])
+
+
+def _groups(tokens):
+    groups, cur = [], []
+    for token in tokens:
+        if _is_operator(token):
+            if cur:
+                groups.append(cur)
+            cur = []
+        else:
+            cur.append(token)
+    if cur:
+        groups.append(cur)
+    return groups
+
+
 def simple_commands(command, lenient=False):
     """Split a bash command string into simple commands — a list of argv lists
     — on the operators that separate them (`&&`, `||`, `|`, `;`, `(`, `)`,
-    redirects, newlines), with heredoc bodies removed.
+    redirects, newlines), with heredoc bodies and uncalled function bodies
+    removed.
 
     `lenient` picks what an unbalanced quote costs: False returns `[]` so the
     caller defers on the whole string, True retries line by line.
@@ -237,14 +361,4 @@ def simple_commands(command, lenient=False):
         if not lenient:
             return []
         tokens = lex_by_line(command)
-    groups, cur = [], []
-    for token in strip_heredoc_bodies(tokens):
-        if _is_operator(token):
-            if cur:
-                groups.append(cur)
-            cur = []
-        else:
-            cur.append(token)
-    if cur:
-        groups.append(cur)
-    return groups
+    return _groups(strip_uncalled_functions(strip_heredoc_bodies(tokens)))
