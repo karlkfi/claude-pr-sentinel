@@ -1825,6 +1825,10 @@ main() {
 					case "$bucket" in
 						fail|cancel)
 							fail_count=$((fail_count + 1))
+							# A check name can carry ", " itself (a matrix leg
+							# renders as `trivy (agc, 1)`), so a reader splits
+							# only where ", " follows a closing "(fail)" or
+							# "(cancel)", as the Stop hook's `_failed_set` does.
 							failed_names="${failed_names:+$failed_names, }${name} (${bucket})"
 							failed_links="${failed_links}${link}"$'\n'
 							;;

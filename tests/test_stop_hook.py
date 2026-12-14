@@ -1396,14 +1396,30 @@ class NeedsWatcherLogic(unittest.TestCase):
         self.assertEqual(d, {})
 
     def test_a_name_carrying_the_separator_does_not_split_into_a_match(self):
-        # `trivy (agc, 1)` contains ", ", so the split does not recover the
-        # individual checks. It does not need to — but two genuinely different
-        # sets must not collide because of it.
+        # `trivy (agc, 1)` contains ", "; two genuinely different sets must not
+        # collide because of it.
         b, d = analyze(self._two_reports(
             check_failure_report(failed="a (fail), b (fail)", sha="aaa"),
             check_failure_report(failed="a, b (fail)", sha="aaa")))
         self.assertEqual(b, {"42"})
         self.assertEqual(d, {})
+
+    def test_a_cleared_matrix_leg_is_not_contained_in_its_siblings(self):
+        # Q53, found in review: a two-axis matrix. `agc, 1` cleared at the same
+        # head while `agc, 2` and `proxy, 1` failed. Split bare on ", ", the
+        # first set's fragments sat inside the second's and the stop dampened.
+        b, d = analyze(self._two_reports(
+            check_failure_report(failed="trivy (agc, 1) (fail)", sha="aaa"),
+            check_failure_report(
+                failed="trivy (agc, 2) (fail), trivy (proxy, 1) (fail)",
+                sha="aaa")))
+        self.assertEqual(b, {"42"})
+        self.assertEqual(d, {})
+
+    def test_failed_set_recovers_whole_checks(self):
+        self.assertEqual(
+            hook._failed_set("trivy (agc, 1) (fail), lint (cancel), b (fail)"),
+            ("b (fail)", "lint (cancel)", "trivy (agc, 1) (fail)"))
 
     # -- the same dampening for a repeated conflict (issue #50) ---------------
 
