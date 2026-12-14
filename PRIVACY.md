@@ -128,7 +128,7 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
   That is the same local source and no new one: it starts no process, and such a watch never suppresses the block (`test_a_foreign_watch_does_not_satisfy_the_block`).
   It counts only the harness-written copies of its own message.
   It also notes whether the session called one of the **Claude desktop app's PR tools** (`mcp__ccd_pr__*`), from the tool's *name*, so the block can address the app's case.
-- Reads the **`Bash` commands** in that same transcript for one more thing: whether a command ran `git push`, and where, so a heal event a watcher reported once is not asked about again until something has been pushed since.
+- Reads the **`Bash` commands** in that same transcript for one more thing: whether a command ran `git push`, and when, so a heal event a watcher reported once is not asked about again until something has been pushed since.
   It reads the command string alone, never the command's output, so a push that failed still counts.
   A branch deletion and a push behind `timeout`, `sudo` or `bash -c` count as well (`test_every_push_shape_counts_as_a_push`), while a command that only names a push, such as a `grep` for it, does not (`test_text_that_only_names_a_push_is_not_one`).
 - From a redirected log it extracts one thing: a `github.com` PR URL (the create's) or the watcher's own report header (the launch's).
