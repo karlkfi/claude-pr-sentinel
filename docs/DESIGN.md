@@ -481,9 +481,9 @@ The failed-check set is compared as a **set**, and that is not pedantry.
 The order `gh pr checks` returns is GitHub's own and is not stable across polls, so two runs over an unchanged head reporting an unchanged set of failures could render it two ways, compare unequal, and never dampen — the guard surviving only on the order happening to hold still.
 It is fixed at both ends, because neither end alone is enough: the watcher now sorts at the source, which is the only fix that reaches the equality comparisons inside the watcher process itself, and the hook normalises what it reads, which is the only fix that reaches reports older watchers already wrote into a live transcript.
 
-Splitting that line on `, ` does not recover the individual checks — a check can be named `trivy (agc, 1)`, separator and all.
-It does not need to.
-Two renderings of one set yield the same fragments in a different order, so comparing them as a sorted multiset answers the question the signature asks, which is the only question it asks: whether one set is contained in the other.
+Splitting that line on `, ` alone does not recover the individual checks — a check can be named `trivy (agc, 1)`, separator and all.
+The hook splits only where a `, ` follows a check's closing `(fail)` or `(cancel)`, which every watcher version has written.
+It has to, because the question the signature asks is containment: split bare, a run where `trivy (agc, 1)` cleared while `trivy (agc, 2)` and `trivy (proxy, 1)` failed left the first set's fragments inside the second's, and the stop was dampened over a set that had lost a check.
 
 Containment rather than equality, because the watcher wakes on the first failure while slower jobs are still running.
 A relaunch over the same head then sees more of them finish red, so a session declining an inherited failure got a larger set on every run and was re-blocked on each — three relaunches at one head in the case that motivated it.
