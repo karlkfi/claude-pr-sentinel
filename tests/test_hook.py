@@ -151,6 +151,10 @@ PUSH_CORPUS = (
     "--ta origin claude/foo",
     "--t origin claude/foo",
     "--tags origin",
+    "origin :claude/foo",
+    "origin +:claude/foo",
+    "origin :",
+    "origin :refs/heads/nope claude/foo",
 )
 
 
@@ -217,6 +221,25 @@ class ClassificationUnit(unittest.TestCase):
     def test_ignore_git_push_delete(self):
         self.assertIsNone(hook.detect_action("git push origin --delete claude/foo"))
         self.assertIsNone(hook.detect_action("git push --tags"))
+        # An empty source deletes the destination (Q90).
+        self.assertIsNone(hook.detect_action("git push origin :claude/foo"))
+        self.assertIsNone(hook.detect_action(
+            "git push origin :claude/foo +:claude/bar"))
+        self.assertEqual(hook.detect_action(
+            "git push origin :claude/foo claude/bar"), "git_push")
+
+    def test_a_deletion_beside_a_release_cut_is_silent(self):
+        # git 2.55.0 deletes claude/foo and advances main: no PR work.
+        with tempfile.TemporaryDirectory() as tmp:
+            make_repo_with_default(tmp, "main")
+            subprocess.run(["git", "remote", "add", "origin",
+                            "https://github.com/owner/repo.git"], cwd=tmp,
+                           check=True)
+            for ref in ("main", "v0.9.0"):
+                cmd = "git push origin :claude/foo " + ref
+                self.assertIsNone(hook.detect_action(cmd, tmp), cmd)
+            self.assertEqual(hook.detect_action(
+                "git push origin :claude/foo claude/bar", tmp), "git_push")
 
     def test_a_push_that_sends_nothing_is_silent(self):
         # A dry run moves no ref and `--help` reads a manual page (Q63).
