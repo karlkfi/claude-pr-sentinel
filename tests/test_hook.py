@@ -228,6 +228,19 @@ class ClassificationUnit(unittest.TestCase):
         self.assertEqual(hook.detect_action(
             "git push origin :claude/foo claude/bar"), "git_push")
 
+    def test_a_deletion_beside_a_release_cut_is_silent(self):
+        # git 2.55.0 deletes claude/foo and advances main: no PR work.
+        with tempfile.TemporaryDirectory() as tmp:
+            make_repo_with_default(tmp, "main")
+            subprocess.run(["git", "remote", "add", "origin",
+                            "https://github.com/owner/repo.git"], cwd=tmp,
+                           check=True)
+            for ref in ("main", "v0.9.0"):
+                cmd = "git push origin :claude/foo " + ref
+                self.assertIsNone(hook.detect_action(cmd, tmp), cmd)
+            self.assertEqual(hook.detect_action(
+                "git push origin :claude/foo claude/bar", tmp), "git_push")
+
     def test_a_push_that_sends_nothing_is_silent(self):
         # A dry run moves no ref and `--help` reads a manual page (Q63).
         for cmd in ("git push --dry-run origin HEAD:refs/heads/x",
