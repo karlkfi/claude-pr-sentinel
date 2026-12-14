@@ -118,8 +118,6 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
   From the same background-launch records it already reads, it additionally notes a watch the session armed with a script that is **not** this plugin's, so the block can name it.
   That is the same local source and no new one: it inspects no process table, and such a watch never suppresses the block.
   Only the harness-written copies of its own message count — it extracts nothing from your prompts or the model's replies.
-  From the **`Bash` commands** in that same transcript it notes whether any ran `git push`, and where, so a heal report the session has not pushed past is warned about rather than blocked over.
-  It reads the command string alone and runs no `git` itself; `tests/test_stop_hook.py`'s push tests are what pin that it matches the command, not text a command merely prints or writes.
   It also notes whether the session called one of the **Claude desktop app's PR tools** (`mcp__ccd_pr__*`), from the tool *name* alone, so the block can address the app's case; the tools' results, which carry the PR title, are never read.
 - Extracts nothing from a redirected log but a `github.com` PR URL (the create's) or the watcher's own report header (the launch's).
   It does **not** read PR bodies or comments, and it inspects no process table.
