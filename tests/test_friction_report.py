@@ -472,10 +472,20 @@ class TestEvents(TranscriptCase):
     def test_a_url_that_is_not_a_pull_request_is_not_a_report(self):
         for target in ("https://github.com/o/r/issues/41",
                        "https://github.com/o/r/pull/<n>",
-                       "https://example.com/o/r/pull/41"):
+                       "https://ghe.example.com/o/r/issues/41",
+                       "https://ghe.example.com/o/r/pull/<n>",
+                       "https://ghe.example.com/o/r/pull/41/files",
+                       "http://ghe.example.com/o/r/pull/41"):
             with self.subTest(target=target):
                 self.assertEqual(
                     [], list(fr.find_reports(report_text("ready", target))))
+
+    def test_a_github_enterprise_report_is_a_report(self):
+        """The watcher prints the URL `gh pr view` returns, which carries the
+        Enterprise host."""
+        (_, pr, _), = fr.find_reports(
+            report_text("ready", "https://ghe.example.com/o/r/pull/41"))
+        self.assertEqual("41", pr)
 
     def test_one_pr_named_both_ways_is_two_runs(self):
         """One watcher prints one form, so the two forms are two launches."""
