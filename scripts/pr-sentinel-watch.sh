@@ -276,6 +276,11 @@ FORK_DETAIL_SEEN=""
 # `timeout` report: non-empty means a wake was withheld.
 REPEAT_REPORTED=""
 
+# The same for a heal event — conflict, behind, base_fixed — as
+# "<event>\t<failed set>": set once its `repeat_report` notice has fired, and
+# read by the `timeout` report to name the wake it withheld.
+HEAL_REPEAT_REPORTED=""
+
 # The prior run's recorded report, read once at the first failing poll:
 # "<event>\t<head sha>\t<failed set>". Empty when nothing was recorded, the
 # record is unreadable, or it has aged past DAMPEN.
@@ -918,12 +923,15 @@ read_prior_report() {
 	(( PRIOR_REPORT_READ == 1 )) && return 0
 	PRIOR_REPORT_READ=1
 	(( DAMPEN > 0 )) || return 0
-	local file stamp rest age
+	local file line stamp rest age
 	file=$(state_file)
 	[[ -f "$file" ]] || return 0
 	# A record written without its trailing newline is a partial write; `read`
-	# reports that as a failure and the record is discarded.
-	IFS=$'\t' read -r stamp rest < "$file" 2>/dev/null || return 0
+	# reports that as a failure and the record is discarded. Split by hand: a
+	# tab IFS strips the trailing tab of a heal event's empty failed set.
+	IFS= read -r line < "$file" 2>/dev/null || return 0
+	stamp="${line%%$'\t'*}"
+	rest="${line#*$'\t'}"
 	[[ "$stamp" =~ ^[0-9]+$ ]] || return 0
 	age=$(( $(now) - stamp ))
 	# A negative age is a clock that moved backwards, not a fresh record.
@@ -954,6 +962,43 @@ repeat_of_prior_report() {
 	read_prior_report
 	[[ -n "$PRIOR_REPORT" ]] || return 1
 	[[ "$PRIOR_REPORT" == "${1}"$'\t'"${HEAD_SHA:-}"$'\t'"${2}" ]]
+}
+
+# Report a heal event — conflict, behind or base_fixed — unless an earlier RUN
+# already reported it at this head with this failed set, in which case notice
+# that once and return so the watch keeps polling. Deferring a heal is a
+# legitimate stance (a branch stacked on a parent that has not merged, a
+# session still running its gate), and without the record every relaunch woke
+# the session again with the same four-line instruction. `dequeued` needs no
+# record: a run can only report it after seeing the PR queued, so a second one
+# is a second eviction rather than a repeat.
+report_heal() {
+	local event="$1" failed="${2:-}"
+	if repeat_of_prior_report "$event" "$failed"; then
+		if [[ "$HEAL_REPEAT_REPORTED" != "${event}"$'\t'"${failed}" ]]; then
+			notice_repeat_report "$event" "$failed"
+			HEAL_REPEAT_REPORTED="${event}"$'\t'"${failed}"
+		fi
+		return 0
+	fi
+	# Recorded BEFORE the emit, which exits.
+	record_report "$event" "$failed"
+	case "$event" in
+		conflict)   emit_conflict ;;
+		behind)     emit_behind ;;
+		base_fixed) emit_base_fixed "$failed" ;;
+	esac
+}
+
+# A poll that read no check rows: clear every streak and clock the check rows
+# drive, so neither the pacing nor the `timeout` report acts on a reading this
+# poll did not take.
+checks_not_read() {
+	GREEN_SEEN=0
+	BLOCKED_SEEN=0
+	PENDING_SINCE=0
+	UNCHECKED_SINCE=0
+	CHECKS_UNREAD=0
 }
 
 # Print the sanitized, size-capped CI log excerpt for a failed run id.
@@ -1193,6 +1238,31 @@ notice_repeat_failure() {
 	echo "Next action: NONE from this notice. Whatever you decided about that"
 	echo "report still stands. Push a fix and relaunch if it was yours after all;"
 	echo "the next head or a different failed set reports as check_failure again."
+	echo
+	echo "This is a NOTICE, not a wake-up: the watcher keeps polling. Set"
+	echo "PR_SENTINEL_DAMPEN=0 to have every relaunch re-report instead."
+}
+
+# The heal events' counterpart of notice_repeat_failure: one notice that names
+# the event it declines to repeat, rather than one per event. Non-terminal, and
+# emitted once per distinct event and failed set.
+notice_repeat_report() {
+	local event="$1" failed="$2"
+	report_header repeat_report
+	echo "State: OPEN"
+	echo "mergeStateStatus: ${MERGE}"
+	echo "Head SHA: ${HEAD_SHA}"
+	echo "Base branch: ${BASE}"
+	[[ -n "$failed" ]] && echo "Failed checks: ${failed}"
+	echo "Already reported: ${event}, same head${failed:+, same failed set}${PRIOR_REPORT_AGE:+, ${PRIOR_REPORT_AGE}s ago}"
+	echo
+	echo "An earlier watcher run already reported ${event} to this session at this"
+	echo "head. Nothing has been pushed since, so re-reporting it would tell you"
+	echo "only what you were told last time."
+	echo
+	echo "Next action: NONE from this notice. If you deferred updating the branch,"
+	echo "that decision still stands. Once you push, relaunch; a new head reports"
+	echo "afresh."
 	echo
 	echo "This is a NOTICE, not a wake-up: the watcher keeps polling. Set"
 	echo "PR_SENTINEL_DAMPEN=0 to have every relaunch re-report instead."
@@ -1599,6 +1669,11 @@ emit_timeout() {
 		echo "this same head (see the repeat_failure notice above), so the wake"
 		echo "was withheld rather than repeated."
 	fi
+	if [[ -n "$HEAL_REPEAT_REPORTED" ]]; then
+		echo "Its ${HEAL_REPEAT_REPORTED%%$'\t'*} report had already been made to this session at"
+		echo "this same head (see the repeat_report notice above), so the wake was"
+		echo "withheld rather than repeated."
+	fi
 	echo "Next action: check the PR status and relaunch the watcher if still open."
 	exit 0
 }
@@ -1717,19 +1792,20 @@ main() {
 			# pushes the branch, and any push to a queued PR evicts it. Only
 			# closed and dequeued (above) or timeout (below) can end the
 			# watch from here.
-			GREEN_SEEN=0
-			BLOCKED_SEEN=0
 			# No check buckets were fetched, and what the watch is waiting for
 			# is the queue's own progress — nobody's schedule. Pace it with the
 			# idle backoff rather than a check age this poll never read.
-			PENDING_SINCE=0
-			UNCHECKED_SINCE=0
-			CHECKS_UNREAD=0
+			checks_not_read
 			local confirmed_green=0 unchecked=0
-		# (b) conflicting
-		elif [[ "$MERGE" == "DIRTY" ]]; then emit_conflict
-		# branch behind base — same merge-from-base fix as a conflict
-		elif [[ "$MERGE" == "BEHIND" ]]; then emit_behind
+		# (b) conflicting, or behind base — the same merge-from-base fix. Both
+		# exit, unless they repeat an earlier run's report; then the watch
+		# polls on at the idle backoff until the head moves.
+		elif [[ "$MERGE" == "DIRTY" || "$MERGE" == "BEHIND" ]]; then
+			if [[ "$MERGE" == "DIRTY" ]]; then report_heal conflict
+			else report_heal behind
+			fi
+			checks_not_read
+			local confirmed_green=0 unchecked=0
 		# --- fetch check buckets (gh exits non-zero when failing/pending) ---
 		elif ! gh_checks_fetch; then
 			# The read failed, so this poll knows nothing about the checks.
@@ -1803,17 +1879,9 @@ main() {
 				elif base_broken_at_fork; then
 					# The base is green again, this head predates the run that
 					# proved it, and the base was red where this head forked —
-					# so what is red here may be that breakage. Terminal, and NOT
-					# recorded for the repeat dampening — a gap rather than a
-					# property, and the same one conflict/behind/dequeued already
-					# have: the Stop
-					# hook counts all four as dampenable, so a repeat quiets the
-					# block while the wake still fires. An unmoved head does say
-					# the rebase did not happen, but deferring it is a legitimate
-					# stance (a branch stacked on a parent that has not merged, a
-					# session still running its gate), so that is not the same as
-					# never having decided. Q57 carries the asymmetry.
-					emit_base_fixed "$failed_names"
+					# so what is red here may be that breakage. A heal event:
+					# terminal unless an earlier run reported it already.
+					report_heal base_fixed "$failed_names"
 				elif repeat_of_prior_report check_failure "$failed_names"; then
 					# An earlier RUN already woke the session with this exact
 					# report and nothing has been pushed since, so waking again

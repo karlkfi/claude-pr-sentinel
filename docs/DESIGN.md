@@ -489,11 +489,17 @@ Two shapes reach it, and they mean opposite things:
   The heal is committed locally and the project's gate is running (minutes, on a repo of any size), so the remote is still `DIRTY` and there is nothing to push yet.
   This is the case where a repeat is most reliably not actionable, which is why the events that skipped dampening originally were the ones that needed it most.
 
+The watcher dampens the wake-up for the same events, so the two ends agree: a relaunch that finds a `check_failure`, `conflict`, `behind` or `base_fixed` an earlier run already reported, at the same head and with the same failed set, notices it (`repeat_failure` for the first, one `repeat_report` naming the event for the rest) and keeps polling.
+`dequeued` is the exception on the watcher's side only, and not a gap: a run reports it only after seeing the PR queued, so a relaunch cannot meet the same eviction twice.
+Narrowing the hook's list to match an older watcher would have been the wrong way to make them agree — it restores a block on a repeat nobody can act on.
+
 The non-terminal notices (`base_failure`, `ready_watching`, `blocked_watching`) are deliberately outside the set: the watcher keeps polling past them, so they are never the report a stop is being blocked over.
-One combination is the exception.
+Two combinations are the exception.
 A `base_failure` notice followed by `timeout` means the base stayed red for the whole watch budget, and the session has nothing to push while it does, so that report signs as `base_failure` with the notice's failed set and the timeout's head.
 Two of them at one head dampen like any other repeat.
 Without it, a PR stacked on a red parent re-blocked the stop once per budget for as long as the parent stayed red.
+A `repeat_failure` or `repeat_report` notice followed by `timeout` is the watcher declining a report the session already had, so it signs as the event its `Already reported:` line names, with the notice's failed set and the timeout's head.
+Without that, the watcher's own dampening would have cost the hook its: a first report then a repeat-and-timeout never read as two runs of one event, and the stop re-blocked once per budget.
 A bare `timeout` stays undampened: it can be a slow suite still pending, whose result the session has not seen.
 
 ### The ask the session cannot act on

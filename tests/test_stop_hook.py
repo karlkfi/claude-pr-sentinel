@@ -1469,6 +1469,59 @@ class NeedsWatcherLogic(unittest.TestCase):
         self.assertEqual(b, {"42"})
         self.assertEqual(d, {})
 
+    # -- a relaunch the watcher answered with a repeat notice (Q57) ----------
+    # The watcher declines to repeat a report the session already had, so the
+    # second run prints a repeat notice and ends on `timeout`. The pair must
+    # still read as one event reported twice, or the watcher's dampening costs
+    # the hook its own and the stop re-blocks once per budget.
+
+    def _repeat_timeout(self, event, sha="abc123", failed=None,
+                        notice="repeat_report"):
+        failed_line = f"Failed checks: {failed}\n" if failed else ""
+        return (
+            f"PR-SENTINEL EVENT: {notice}\n"
+            "PR: 42\n"
+            "State: OPEN\n"
+            "mergeStateStatus: DIRTY\n"
+            f"Head SHA: {sha}\n"
+            "Base branch: main\n"
+            f"{failed_line}"
+            f"Already reported: {event}, same head, 12s ago\n\n"
+            "This is a NOTICE, not a wake-up: the watcher keeps polling.\n"
+            "PR-SENTINEL EVENT: timeout\n"
+            "PR: 42\n"
+            "State: OPEN\n"
+            "mergeStateStatus: DIRTY\n"
+            f"Head SHA: {sha}\n\n"
+            "The watch budget (3600s) elapsed without a terminal event.\n")
+
+    def test_a_conflict_then_its_repeat_notice_dampens(self):
+        b, d = analyze(self._two_reports(
+            conflict_report(), self._repeat_timeout("conflict")))
+        self.assertEqual(b, set())
+        self.assertEqual(d, {"42": "conflict"})
+
+    def test_a_check_failure_then_its_repeat_notice_dampens(self):
+        b, d = analyze(self._two_reports(
+            check_failure_report(),
+            self._repeat_timeout("check_failure", failed="build (fail)",
+                                 notice="repeat_failure")))
+        self.assertEqual(b, set())
+        self.assertEqual(d, {"42": "check_failure"})
+
+    def test_a_repeat_notice_at_a_moved_head_still_blocks(self):
+        b, d = analyze(self._two_reports(
+            conflict_report(sha="aaa"),
+            self._repeat_timeout("conflict", sha="bbb")))
+        self.assertEqual(b, {"42"})
+        self.assertEqual(d, {})
+
+    def test_a_repeat_notice_naming_another_event_still_blocks(self):
+        b, d = analyze(self._two_reports(
+            conflict_report(), self._repeat_timeout("behind")))
+        self.assertEqual(b, {"42"})
+        self.assertEqual(d, {})
+
     def test_bare_timeout_is_not_dampened(self):
         # A timeout with no base_failure behind it can be a slow suite still
         # pending, whose result the session has not seen yet.

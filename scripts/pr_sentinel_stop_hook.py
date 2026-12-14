@@ -178,20 +178,20 @@ EVENT_MARKER = 'PR-SENTINEL EVENT:'
 # yet (#50). `base_fixed` is a heal event in that sense too: it asks for a
 # rebase and a push, so a second one at the same head says the branch was
 # never updated. The non-terminal notices (`base_failure`, `repeat_failure`,
-# `ready_watching`, `blocked_watching`, `unchecked_watching`) are excluded: the
-# watcher keeps polling past them, so they are not the report the session is
-# being blocked over — except a `timeout` that ended a watch carrying a
-# `base_failure` notice, which `_report_signature` signs as `base_failure`.
-# So are the concluded events, which already suppress the
-# block outright.
+# `repeat_report`, `ready_watching`, `blocked_watching`, `unchecked_watching`)
+# are excluded: the watcher keeps polling past them, so they are not the report
+# the session is being blocked over — except a `timeout` ending a watch on a
+# `base_failure` or repeat notice, which `_report_signature` signs as the event
+# that notice stands for. So are the concluded events, which already suppress
+# the block outright.
 DAMPENABLE_EVENT_RE = re.compile(
     r'PR-SENTINEL EVENT:\s*(check_failure|conflict|behind|dequeued|base_fixed)(?![\w-])')
 
 # Any watcher event marker, terminal or notice. Used only to tell which event
 # ENDED a report, for the one non-dampenable terminal that still gets dampened:
-# a `timeout` after a `base_failure` notice. That watch spent its whole budget
-# waiting on someone else's branch, so a relaunch at the same head waits out
-# another identical hour and the session has nothing to push in between.
+# a `timeout` after a `base_failure` or repeat notice. That watch spent its
+# whole budget on a state the session has nothing to push for, so a relaunch at
+# the same head waits out another identical hour.
 ANY_EVENT_RE = re.compile(r'PR-SENTINEL EVENT:\s*([\w-]+)')
 
 # The opening words of the block message, which double as how a block this hook
@@ -219,6 +219,9 @@ REPEAT_ASK = 'repeat_ask'
 # prefix-robust.
 FAILED_CHECKS_RE = re.compile(r'Failed checks:[ \t]*([^\n]*)')
 HEAD_SHA_RE = re.compile(r'Head SHA:[ \t]*(\S+)')
+# The report a `repeat_failure` or `repeat_report` notice declined to repeat.
+ALREADY_REPORTED_RE = re.compile(
+    r'Already reported:[ \t]*(check_failure|conflict|behind|base_fixed)(?![\w-])')
 
 # The hook reads only the HEADER of a watcher output file (the marker and the
 # check_failure signature both sit above the first CI-log excerpt), so a byte cap
@@ -480,18 +483,29 @@ def _report_signature(text):
         event = marks[-1].group(1)
         header = header[marks[-1].end():]
     else:
-        # A base_failure notice that ran into the watch budget. The failed set
-        # is the notice's; the head is the timeout's, which is the later read.
+        # A notice that ran into the watch budget, standing in for a terminal
+        # report: base_failure for itself, a repeat notice for the report it
+        # declined to repeat. The failed set is the notice's; the head is the
+        # timeout's, which is the later read.
         events = list(ANY_EVENT_RE.finditer(header))
-        if (len(events) < 2 or events[-1].group(1) != 'timeout'
-                or events[-2].group(1) != 'base_failure'):
+        if len(events) < 2 or events[-1].group(1) != 'timeout':
             return None
-        event = 'base_failure'
-        fm = FAILED_CHECKS_RE.search(header, events[-2].end(), events[-1].start())
+        notice, end = events[-2], events[-1].start()
+        if notice.group(1) == 'base_failure':
+            event = 'base_failure'
+        elif notice.group(1) in ('repeat_failure', 'repeat_report'):
+            am = ALREADY_REPORTED_RE.search(header, notice.end(), end)
+            if not am:
+                return None
+            event = am.group(1)
+        else:
+            return None
+        fm = FAILED_CHECKS_RE.search(header, notice.end(), end)
         sm = HEAD_SHA_RE.search(header, events[-1].end())
-        if not (fm and sm):
+        # Only a heal event's repeat can carry no failed set.
+        if not sm or not (fm or event in ('conflict', 'behind')):
             return None
-        return (event, _failed_set(fm.group(1)), sm.group(1))
+        return (event, _failed_set(fm.group(1) if fm else ''), sm.group(1))
     sm = HEAD_SHA_RE.search(header)
     if not sm:
         return None

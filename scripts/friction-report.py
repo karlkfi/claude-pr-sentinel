@@ -132,6 +132,7 @@ EVENT_KIND = {
     'error':         'degraded',  # gh unreachable after retries
     'base_failure':  'notice',    # inherited from the base; watch continues
     'repeat_failure': 'notice',   # already reported at this head; watch continues
+    'repeat_report': 'notice',    # a heal event already reported at this head
     'ready_watching': 'notice',   # green, still watching for a sibling merge
     'ready_draft_watching': 'notice',
     'blocked_watching': 'notice',
