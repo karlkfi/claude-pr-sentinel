@@ -293,25 +293,28 @@ def _function_spans(tokens):
     return spans
 
 
-def _command_words(tokens):
-    words = set()
-    for group in _groups(tokens):
-        rest = [w for w in split_command(group)[1]
-                if not _ASSIGNMENT_RE.match(w)]
-        if rest:
-            words.add(rest[0])
-    return words
+def _mentioned(tokens, names):
+    """The `names` appearing as a whole word in any token. A call need not be
+    in command position — `eval f`, `trap f EXIT`, `$(f)`, `g=f; $g` all run
+    `f` — so any mention keeps a definition, and `echo f` keeps one too."""
+    found = set()
+    for name in names:
+        word = re.compile(r'(?<![\w.-])%s(?![\w.-])' % re.escape(name))
+        if any(word.search(token) for token in tokens):
+            found.add(name)
+    return found
 
 
 def strip_uncalled_functions(tokens):
-    """`tokens` without the definitions of functions the string never calls
-    (Q87). A body is shell bash only runs when the name is called, so
+    """`tokens` without the definitions of functions the string never names
+    (Q87). A body is shell bash only runs when the function is called, so
     `f() { gh pr checks 5 --watch; }` alone polls nothing while `…; f` does.
-    A call counts from outside any definition, or from the body of a function
-    that is itself called."""
+    A name counts outside any definition, or inside the body of a function
+    that is itself named."""
     spans = _function_spans(tokens)
     if not spans:
         return tokens
+    names = {name for name, _, _ in spans}
 
     def without(keep):
         out, last = [], 0
@@ -321,15 +324,16 @@ def strip_uncalled_functions(tokens):
                 last = end
         return out + tokens[last:]
 
-    called, reached = _command_words(without(set())), set()
+    called, reached = _mentioned(without(set()), names), set()
     while True:
         new = [span for span in spans
                if span[0] in called and span not in reached]
         if not new:
             return without(called)
-        for span in new:
-            reached.add(span)
-            called |= _command_words(tokens[span[1]:span[2]])
+        for name, start, end in new:
+            reached.add((name, start, end))
+            body = tokens[start:end]
+            called |= _mentioned(body, names - {name})
 
 
 def _groups(tokens):
