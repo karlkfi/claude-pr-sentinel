@@ -120,6 +120,82 @@ def make_repo_with_remote(path, url):
     subprocess.run(git + ["remote", "add", "origin", url], cwd=path, check=True)
 
 
+# `git push` arguments, each run against a scratch bare remote by
+# `PushOptionsAgainstGit`. git answers whether a branch moved; none of these
+# rows states an expectation of its own.
+PUSH_CORPUS = (
+    "origin claude/foo",
+    "-o -d origin claude/foo",
+    "--push-option -d origin claude/foo",
+    "-o --tags origin claude/foo",
+    "-od origin claude/foo",
+    "-onotify origin claude/foo",
+    "--push-option=x origin claude/foo",
+    "--push-opt -n origin claude/foo",
+    "--force-with-lease origin claude/foo",
+    "origin -- claude/foo",
+    "--del origin claude/foo",
+    "--de origin claude/foo",
+    "-fd origin claude/foo",
+    "-do x origin claude/foo",
+    "--delete --no-delete origin claude/foo",
+    "--no-del origin claude/foo",
+    "--d origin claude/foo",
+    "--no-d origin claude/foo",
+    "-n origin claude/foo",
+    "-dn origin claude/foo",
+    "--dr origin claude/foo",
+    "--no-dr origin claude/foo",
+    "--dry-run --no-dry-run origin claude/foo",
+    "--tags origin claude/foo",
+    "--ta origin claude/foo",
+    "--t origin claude/foo",
+    "--tags origin",
+)
+
+
+class PushOptionsAgainstGit(unittest.TestCase):
+    """The push walk agrees with git about whether a push moves a branch
+    (Q75). Each row pushes from a branch one commit ahead of the remote's
+    copy, so a real push changes a `refs/heads/` ref there and anything else
+    leaves them all alone."""
+
+    GIT = ["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t"]
+
+    def moved_a_branch(self, args):
+        with tempfile.TemporaryDirectory() as tmp:
+            bare, work = os.path.join(tmp, "r.git"), os.path.join(tmp, "w")
+            run = lambda *a, **k: subprocess.run(
+                list(a), check=True, capture_output=True, **k)
+            run("git", "init", "-q", "--bare", bare)
+            run("git", "-C", bare, "config", "receive.advertisePushOptions",
+                "true")
+            run("git", "init", "-q", "-b", "claude/foo", work)
+            run(*self.GIT, "commit", "-q", "--allow-empty", "-m", "a", cwd=work)
+            run("git", "tag", "v1", cwd=work)
+            run("git", "remote", "add", "origin", bare, cwd=work)
+            run("git", "push", "-q", "origin", "claude/foo", cwd=work)
+            run(*self.GIT, "commit", "-q", "--allow-empty", "-m", "b", cwd=work)
+
+            def heads():
+                return subprocess.run(
+                    ["git", "-C", bare, "for-each-ref", "refs/heads/"],
+                    capture_output=True, text=True, check=True).stdout
+            before = heads()
+            subprocess.run(["git", "push"] + args.split(), cwd=work,
+                           capture_output=True, timeout=30)
+            after = heads()
+            # A deletion changes the heads too, and is not a push to watch.
+            return before != after and after != ""
+
+    def test_the_walk_agrees_with_git(self):
+        for args in PUSH_CORPUS:
+            moved = self.moved_a_branch(args)
+            self.assertEqual(hook._read_push(["push"] + args.split())[1], moved,
+                             "git push %s %s a branch" %
+                             (args, "moved" if moved else "moved no"))
+
+
 class ClassificationUnit(unittest.TestCase):
     def test_detect_pr_create(self):
         self.assertEqual(hook.detect_action("gh pr create --fill"), "pr_create")
@@ -165,7 +241,6 @@ class ClassificationUnit(unittest.TestCase):
                     "git push -o -n origin claude/foo",
                     "git push -fo -n origin claude/foo",
                     "git push --push-option -n origin claude/foo",
-                    "git push --d origin claude/foo",
                     "git push origin -- -n"):
             self.assertEqual(hook.detect_action(cmd), "git_push", cmd)
 
@@ -457,21 +532,39 @@ class ClassificationUnit(unittest.TestCase):
                 cmd = "git push " + flag + " origin v0.9.0"
                 self.assertIsNone(hook.detect_action(cmd, tmp), cmd)
 
-    def test_positional_helper_consumes_only_a_listed_option(self):
-        self.assertEqual(
-            hook._positional(["push", "-o", "ci.skip", "origin", "main"],
-                             hook.PUSH_VALUE_FLAGS),
-            ["push", "origin", "main"])
-        self.assertEqual(
-            hook._positional(["push", "--force-with-lease", "origin", "main"],
-                             hook.PUSH_VALUE_FLAGS),
-            ["push", "origin", "main"])
+    def test_the_push_walk_consumes_only_a_value_taking_option(self):
+        def positionals(*args):
+            return hook._read_push(list(args))[0]
+        self.assertEqual(positionals("push", "-o", "ci.skip", "origin", "main"),
+                         ["push", "origin", "main"])
+        self.assertEqual(positionals("push", "--push-opt", "ci.skip", "origin",
+                                     "main"), ["push", "origin", "main"])
+        self.assertEqual(positionals("push", "--force-with-lease", "origin",
+                                     "main"), ["push", "origin", "main"])
+        self.assertEqual(positionals("-C", "x", "push", "origin"),
+                         ["push", "origin"])
         # A bare `-` is an argument, not an option, and must survive.
-        self.assertEqual(hook._positional(["push", "-"], hook.PUSH_VALUE_FLAGS),
-                         ["push", "-"])
-        # A listed option at the end has no value to eat and must not loop.
-        self.assertEqual(hook._positional(["push", "-o"], hook.PUSH_VALUE_FLAGS),
-                         ["push"])
+        self.assertEqual(positionals("push", "-"), ["push", "-"])
+        # A value-taking option at the end has no value to eat and must not loop.
+        self.assertEqual(positionals("push", "-o"), ["push"])
+        self.assertIsNone(hook._read_push(["status"]))
+
+    def test_option_values_and_abbreviations_read_as_git_reads_them(self):
+        """The row's table (Q75), each verdict git 2.55.0's against a bare
+        remote: a value is not a flag, and a prefix git takes is the option."""
+        for cmd in ("git push -o -d origin claude/foo",
+                    "git push --push-option -d origin claude/foo",
+                    "git push -o --tags origin claude/foo",
+                    "git push --push-opt -n origin claude/foo",
+                    "git push --tags origin claude/foo",
+                    "git push --no-del origin claude/foo"):
+            self.assertEqual(hook.detect_action(cmd), "git_push", cmd)
+        for cmd in ("git push --del origin claude/foo",
+                    "git push -fd origin claude/foo",
+                    "git push -do x origin claude/foo",
+                    "git push --d origin claude/foo",
+                    "git push --tags origin"):
+            self.assertIsNone(hook.detect_action(cmd), cmd)
 
     def test_local_push_url_helper(self):
         for url in ("/tmp/scratch/remote.git", "../remote.git",

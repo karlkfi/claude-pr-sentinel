@@ -68,34 +68,99 @@ def simple_commands(command):
     return tokenize.simple_commands(command, lenient=True)
 
 
-# Options whose value can be a separate word, so dropping only the `-`-prefixed
-# token leaves the value standing where a positional should be. Measured on git
-# 2.55.0 by running each form: everything here consumes the next argv entry, and
-# the optional-value options are deliberately absent — `--force-with-lease`,
-# `--signed` and `--force-if-includes` read the next word as the repository, so
-# consuming it would lose the remote we are trying to find.
+# `git`'s own options that take the next word as their value. git reads these
+# by exact name, never by prefix.
 GIT_VALUE_FLAGS = frozenset((
     '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path',
 ))
-PUSH_VALUE_FLAGS = frozenset((
-    '-o', '--push-option', '--repo', '--exec', '--receive-pack',
-    '--recurse-submodules',
+
+# `git push`'s long options, from `git push --git-completion-helper-all` on git
+# 2.55.0. git takes any unambiguous prefix of one (`--del` is `--delete`) and
+# refuses an ambiguous one (`--d`) without pushing (Q75).
+PUSH_LONG = frozenset((
+    'verbose', 'quiet', 'repo', 'all', 'branches', 'mirror', 'delete', 'tags',
+    'dry-run', 'porcelain', 'force', 'force-with-lease', 'force-if-includes',
+    'recurse-submodules', 'thin', 'receive-pack', 'exec', 'set-upstream',
+    'progress', 'prune', 'no-verify', 'follow-tags', 'signed', 'atomic',
+    'push-option', 'ipv4', 'ipv6', 'verify',
+    'no-verbose', 'no-quiet', 'no-repo', 'no-all', 'no-branches', 'no-mirror',
+    'no-delete', 'no-tags', 'no-dry-run', 'no-porcelain', 'no-force',
+    'no-force-with-lease', 'no-force-if-includes', 'no-recurse-submodules',
+    'no-thin', 'no-receive-pack', 'no-exec', 'no-set-upstream', 'no-progress',
+    'no-prune', 'no-follow-tags', 'no-signed', 'no-atomic', 'no-push-option',
 ))
+# The ones that take the next word as their value when no `=` gives one.
+# `--force-with-lease` and `--signed` take a value only after `=`, and read the
+# next word as the repository.
+PUSH_LONG_VALUE = frozenset((
+    'repo', 'push-option', 'receive-pack', 'exec', 'recurse-submodules'))
 
 
-def _positional(argv, value_flags):
-    """`argv` with the options removed — and with the value of an option that
-    takes a separate word removed alongside it, so what is left is positional."""
-    out = []
+def _push_long(token):
+    """The `git push` option a `--name[=value]` token resolves to, '' for one
+    git refuses as ambiguous, or None for one this list does not hold — a
+    typo, or an option newer than the list, read as a push either way."""
+    name = token[2:].split('=', 1)[0]
+    if name in PUSH_LONG:
+        return name
+    matches = [o for o in PUSH_LONG if o.startswith(name)]
+    if len(matches) > 1:
+        return ''
+    return matches[0] if matches else None
+
+
+def _read_push(args):
+    """For a `git` argv after `git` itself: (positionals, sends) when it runs
+    `push`, else None. `positionals` starts at `push`, then the remote and the
+    refspecs, with every option and its value removed. `sends` is False for a
+    push that moves no branch: a deletion, a dry run, help, an option git
+    refuses, or `--tags` with no refspec, which sends only tags. Beside a
+    refspec, `--tags` adds the tags and the refspec is pushed as usual.
+
+    One walk, so an option's value is never read as a flag: `-o -d` carries
+    the push option `-d` (Q75). Measured on git 2.55.0 against a bare remote."""
     i = 0
-    while i < len(argv):
-        token = argv[i]
-        if len(token) > 1 and token.startswith('-'):
-            i += 2 if token in value_flags else 1
-            continue
-        out.append(token)
+    while i < len(args) and len(args[i]) > 1 and args[i].startswith('-'):
+        i += 2 if args[i] in GIT_VALUE_FLAGS else 1
+    if args[i:i + 1] != ['push']:
+        return None
+    positionals = ['push']
+    flags = {'delete': False, 'dry-run': False, 'tags': False}
+    refused = False
+    rest = args[i + 1:]
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
         i += 1
-    return out
+        if arg == '--':
+            positionals.extend(rest[i:])
+            break
+        if arg in ('--help', '-h'):
+            refused = True
+        elif arg.startswith('--'):
+            option = _push_long(arg)
+            if option == '':
+                refused = True
+            elif option in flags:
+                flags[option] = True
+            elif option and option[3:] in flags and option.startswith('no-'):
+                flags[option[3:]] = False
+            elif option in PUSH_LONG_VALUE and '=' not in arg:
+                i += 1
+        elif arg.startswith('-') and len(arg) > 1:
+            for j, letter in enumerate(arg[1:], 1):
+                if letter == 'd':
+                    flags['delete'] = True
+                elif letter == 'n':
+                    flags['dry-run'] = True
+                elif letter == 'o':
+                    i += j == len(arg) - 1   # `-fo VALUE`: the value is next
+                    break
+        else:
+            positionals.append(arg)
+    tags_only = flags['tags'] and len(positionals) <= 2
+    sends = not (refused or flags['delete'] or flags['dry-run'] or tags_only)
+    return positionals, sends
 
 
 def _strip_env_prefix(argv):
@@ -318,33 +383,6 @@ def _implied_refspecs(remote, cwd):
     return []
 
 
-def _sends_nothing(args):
-    """True for a push that moves no ref: `--dry-run` or any abbreviation git
-    takes for it (`--dr` up), `-n` alone or in a cluster like `-fn`, or
-    `--help` / `-h`, which print text and stop (Q63). An option's value is
-    skipped, so `-o -n` stays a real push carrying the push option `-n`;
-    measured on git 2.55.0."""
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        i += 1
-        if arg == '--':
-            break
-        if arg in ('--help', '-h') \
-                or (len(arg) >= 4 and '--dry-run'.startswith(arg)):
-            return True
-        if arg in GIT_VALUE_FLAGS or arg in PUSH_VALUE_FLAGS:
-            i += 1
-        elif arg.startswith('-') and not arg.startswith('--'):
-            for j, flag in enumerate(arg[1:], 1):
-                if flag == 'n':
-                    return True
-                if flag == 'o':
-                    i += j == len(arg) - 1   # `-fo VALUE`: the value is next
-                    break
-    return False
-
-
 def classify_command(argv, cwd=None):
     """Return 'pr_create', 'git_push', or None for one simple command's argv,
     run in `cwd` — which a caller passes as UNKNOWN_DIR when it can't name it."""
@@ -364,13 +402,11 @@ def classify_command(argv, cwd=None):
         # A separated option value otherwise sits where a positional should:
         # `git -C <path> push` hides the subcommand and `git push -o ci.skip
         # origin <ref>` reads `ci.skip` as the remote (Q46).
-        non_flags = _positional(rest, GIT_VALUE_FLAGS | PUSH_VALUE_FLAGS)
+        push = _read_push(rest)
         cwd = git_cwd
-        if non_flags[:1] == ['push']:
-            # Skip tag/branch deletions — not PR-babysitting shapes.
-            if '--delete' in rest or '-d' in rest or '--tags' in rest:
-                return None
-            if _sends_nothing(rest):
+        if push is not None:
+            non_flags, sends = push
+            if not sends:
                 return None
             remote = _push_remote(non_flags, cwd)
             # A push to a filesystem path is a scratch or bare repo, not PR
