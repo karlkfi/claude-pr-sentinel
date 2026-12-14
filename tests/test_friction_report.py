@@ -1168,6 +1168,18 @@ class TestOverrides(TranscriptCase):
                              'gh run watch 9')])
         self.assertEqual(1, self.report()["overrides"])
 
+    def test_counts_a_prefix_inside_a_loop_body(self):
+        """Q85: the form the deny now advises for a loop."""
+        self.write([rec_bash('while :; do PR_SENTINEL_OVERRIDE="why not" '
+                             'gh pr checks 9; sleep 30; done')])
+        self.assertEqual(1, self.report()["overrides"])
+
+    def test_a_prefix_bash_rejects_is_not_an_override(self):
+        """In front of `while` it is a syntax error, and the guard denies."""
+        self.write([rec_bash('PR_SENTINEL_OVERRIDE="why not" while :; do '
+                             'gh pr checks 9; sleep 30; done')])
+        self.assertEqual(0, self.report()["overrides"])
+
     def test_the_name_as_an_argument_is_not_an_override(self):
         self.write([rec_bash("echo PR_SENTINEL_OVERRIDE=why && gh pr view 41")])
         self.assertEqual(0, self.report()["overrides"])
