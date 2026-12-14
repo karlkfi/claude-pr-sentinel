@@ -121,7 +121,8 @@ def _read_push(args):
     """For a `git` argv after `git` itself: (positionals, sends) when it runs
     `push`, else None. `positionals` starts at `push`, then the remote and the
     refspecs, with every option and its value removed. `sends` is False for a
-    push that moves no branch: a deletion, a dry run, help, an option git
+    push that moves no branch: a deletion, by `--delete` or by refspecs that
+    are all `:dst`, a dry run, help, an option git
     refuses, or `--tags` with no refspec, which sends only tags. Beside a
     refspec, `--tags` adds the tags and the refspec is pushed as usual.
 
@@ -169,7 +170,12 @@ def _read_push(args):
         else:
             positionals.append(arg)
     tags_only = flags['tags'] and len(positionals) <= 2
-    sends = not (refused or flags['delete'] or flags['dry-run'] or tags_only)
+    # `:dst` deletes dst; a bare `:` is the matching push and sends branches.
+    deletes = positionals[2:] and all(
+        r.lstrip('+').startswith(':') and r.lstrip('+') != ':'
+        for r in positionals[2:])
+    sends = not (refused or flags['delete'] or flags['dry-run'] or tags_only
+                 or deletes)
     return positionals, sends
 
 
