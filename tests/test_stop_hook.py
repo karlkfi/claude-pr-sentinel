@@ -65,6 +65,17 @@ def conflict_report(sha="abc123", base="main"):
         f"  git fetch origin {base} && git rebase origin/{base}\n")
 
 
+def heal_report(event, sha="abc123"):
+    """A watcher report for one of the other heal events, with the Head SHA
+    every dampenable event carries."""
+    return (
+        f"PR-SENTINEL EVENT: {event}\n"
+        "PR: 42\n"
+        "State: OPEN\n"
+        f"Head SHA: {sha}\n"
+        "Base branch: main\n")
+
+
 # --------------------------------------------------------------------------
 # Synthetic transcript builders (match the real JSONL shapes)
 # --------------------------------------------------------------------------
@@ -152,6 +163,11 @@ def launch_watcher_redirected(pr, log, tool_id="toolu_w"):
             tool_id=tool_id, background=True),
         background_result(tool_id),
     ]
+
+
+def pushed(command="git push", tool_id="toolu_p"):
+    """A foreground Bash call and its result; the hook reads only the command."""
+    return [assistant_bash(command, tool_id), tool_result("", tool_id)]
 
 
 def task_notification(tool_id, outfile=OUTFILE, status="completed"):
@@ -1282,8 +1298,9 @@ class NeedsWatcherLogic(unittest.TestCase):
 
     # -- dampening repeated, unfixable check_failure (issue #9, fix B) --------
 
-    def _two_reports(self, r1, r2):
-        """Two watcher relaunches (distinct output files), one report read each."""
+    def _two_reports(self, r1, r2, then=()):
+        """Two watcher relaunches (distinct output files), one report read each,
+        and `then` after the second."""
         return [
             *created_pr(42),
             *launch_watcher(42, "toolu_w1"),
@@ -1292,6 +1309,7 @@ class NeedsWatcherLogic(unittest.TestCase):
             *launch_watcher(42, "toolu_w2"),
             task_notification("toolu_w2", outfile=OUTFILE2),
             read_file(OUTFILE2, r2, "toolu_r2"),
+            *then,
         ]
 
     def test_dampens_identical_repeated_check_failure(self):
@@ -1400,25 +1418,84 @@ class NeedsWatcherLogic(unittest.TestCase):
 
     def test_no_dampen_when_conflict_head_sha_moves(self):
         # The heal was pushed and the PR is conflicting again at a new head —
-        # genuinely new state, so the session gets its block.
+        # genuinely new state. The push after it keeps the single-report rule
+        # out of the way, so this isolates the two-run head comparison.
         b, d = analyze(self._two_reports(
-            conflict_report(sha="5e58804"), conflict_report(sha="9f1c2d0")))
+            conflict_report(sha="5e58804"), conflict_report(sha="9f1c2d0"),
+            then=pushed()))
         self.assertEqual(b, {"42"})
         self.assertEqual(d, {})
 
-    def test_single_conflict_still_blocks(self):
-        # One block to attempt the heal; dampening needs a second, identical
-        # report, exactly as for check_failure.
-        self.assertEqual(needs([
+    # -- a heal event dampens on one report while nothing is pushed (Q66) ----
+
+    def _one_report(self, report, then=()):
+        return [
             *created_pr(42),
             *launch_watcher(42, "toolu_w"),
             task_notification("toolu_w", outfile=OUTFILE),
-            read_file(OUTFILE, conflict_report(sha="5e58804"), "toolu_r"),
-        ]), {"42"})
+            read_file(OUTFILE, report, "toolu_r"),
+            *then,
+        ]
+
+    def test_single_conflict_dampens(self):
+        # The heal is usually committed and waiting on the gate; a relaunch
+        # would only re-report it.
+        b, d = analyze(self._one_report(conflict_report(sha="5e58804")))
+        self.assertEqual(b, set())
+        self.assertEqual(d, {"42": "conflict"})
+
+    def test_each_heal_event_dampens_on_one_report(self):
+        for event in ("behind", "base_fixed", "dequeued"):
+            with self.subTest(event=event):
+                b, d = analyze(self._one_report(heal_report(event)))
+                self.assertEqual(b, set())
+                self.assertEqual(d, {"42": event})
+
+    def test_single_conflict_then_push_blocks(self):
+        # The push moved the remote, and nothing watches the new head.
+        b, d = analyze(self._one_report(conflict_report(), then=pushed()))
+        self.assertEqual(b, {"42"})
+        self.assertEqual(d, {})
+
+    def test_a_push_before_the_report_does_not_count(self):
+        b, d = analyze([
+            *created_pr(42),
+            *pushed(),
+            *launch_watcher(42, "toolu_w"),
+            task_notification("toolu_w", outfile=OUTFILE),
+            read_file(OUTFILE, conflict_report(), "toolu_r"),
+        ])
+        self.assertEqual(b, set())
+        self.assertEqual(d, {"42": "conflict"})
+
+    def test_every_push_shape_counts_as_a_push(self):
+        # Erring toward blocking: a deletion or a push that failed still counts.
+        for command in ("git push origin --delete old",
+                        "git -C ../repo push",
+                        "GIT_TRACE=1 git push -f",
+                        "make check && git push; echo done",
+                        "if true; then git push; fi",
+                        "/usr/bin/git push origin HEAD"):
+            with self.subTest(command=command):
+                b, _ = analyze(self._one_report(
+                    conflict_report(), then=pushed(command)))
+                self.assertEqual(b, {"42"})
+
+    def test_text_that_only_names_a_push_is_not_one(self):
+        for command in ("echo git push",
+                        "grep -n 'git push' README.md",
+                        "cat > notes.md <<'EOF'\ngit push\nEOF"):
+            with self.subTest(command=command):
+                b, d = analyze(self._one_report(
+                    conflict_report(), then=pushed(command)))
+                self.assertEqual(b, set())
+                self.assertEqual(d, {"42": "conflict"})
+
 
     def test_no_dampen_when_the_event_changes_at_one_sha(self):
         # A conflict healed into a plain check failure at the same head is a
         # different report, not a repeat — the session has a new move to make.
+        # The later report decides, and a check failure needs two.
         b, d = analyze(self._two_reports(
             conflict_report(sha="aaa"), check_failure_report(sha="aaa")))
         self.assertEqual(b, {"42"})
@@ -1454,18 +1531,21 @@ class NeedsWatcherLogic(unittest.TestCase):
         self.assertEqual(b, set())
         self.assertEqual(d, {"42": "base_failure"})
 
-    def test_single_timeout_after_base_failure_still_blocks(self):
-        self.assertEqual(needs([
-            *created_pr(42),
-            *launch_watcher(42, "toolu_w"),
-            task_notification("toolu_w", outfile=OUTFILE),
-            read_file(OUTFILE, self._base_failure_timeout(), "toolu_r"),
-        ]), {"42"})
+    def test_single_timeout_after_base_failure_dampens(self):
+        b, d = analyze(self._one_report(self._base_failure_timeout()))
+        self.assertEqual(b, set())
+        self.assertEqual(d, {"42": "base_failure"})
+
+    def test_single_timeout_after_base_failure_then_push_blocks(self):
+        b, d = analyze(self._one_report(self._base_failure_timeout(),
+                                        then=pushed()))
+        self.assertEqual(b, {"42"})
+        self.assertEqual(d, {})
 
     def test_no_dampen_when_base_failure_timeout_head_moves(self):
         b, d = analyze(self._two_reports(
             self._base_failure_timeout(sha="aaa"),
-            self._base_failure_timeout(sha="bbb")))
+            self._base_failure_timeout(sha="bbb"), then=pushed()))
         self.assertEqual(b, {"42"})
         self.assertEqual(d, {})
 
@@ -1512,13 +1592,13 @@ class NeedsWatcherLogic(unittest.TestCase):
     def test_a_repeat_notice_at_a_moved_head_still_blocks(self):
         b, d = analyze(self._two_reports(
             conflict_report(sha="aaa"),
-            self._repeat_timeout("conflict", sha="bbb")))
+            self._repeat_timeout("conflict", sha="bbb"), then=pushed()))
         self.assertEqual(b, {"42"})
         self.assertEqual(d, {})
 
     def test_a_repeat_notice_naming_another_event_still_blocks(self):
         b, d = analyze(self._two_reports(
-            conflict_report(), self._repeat_timeout("behind")))
+            conflict_report(), self._repeat_timeout("behind"), then=pushed()))
         self.assertEqual(b, {"42"})
         self.assertEqual(d, {})
 

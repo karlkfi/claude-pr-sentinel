@@ -471,6 +471,12 @@ To bound that, the hook **dampens**.
 It reads each terminal report's signature — the event name, the head commit (`Head SHA:`), and the failed-check set where there is one, all from the report's header region so a forged copy in a CI-log excerpt can't drive it, and from the event marker *forward* so an earlier `base_failure` notice in the same file can't lend it stale fields — and once two runs report the same event at the same SHA with no failure gone from the later set (any real progress would have moved the SHA), it allows the stop, emitting a non-blocking `systemMessage` so the PR stays visible.
 One block to try; no livelock; never a *silent* walk-away.
 
+A heal event — `conflict`, `behind`, `base_fixed`, `dequeued`, or the `base_failure`-then-`timeout` signature — dampens on its **first** report, provided no Bash call in the transcript has run `git push` since that report's completion notification.
+The second report exists only to prove the remote has not moved, since the hook reads no git state; for these events the session's own commands answer the same question one relaunch sooner.
+The detection is the shared tokenizer alone, not the PostToolUse push classifier, which resolves remotes with local `git` reads: any simple command whose argv is `git … push` counts, a deletion or a failed push included, so the error is toward blocking.
+Two pushes leave no such command — one through a wrapper (`make push`, a script, a `gh` alias), and one from outside this session — and both get the warning, which still names the PR, where a relaunch would have earned a block.
+`check_failure` keeps the two-report rule: a failure is usually news, and acting on it is what the block is for, where a heal report usually describes work already on disk behind the gate.
+
 The failed-check set is compared as a **set**, and that is not pedantry.
 The order `gh pr checks` returns is GitHub's own and is not stable across polls, so two runs over an unchanged head reporting an unchanged set of failures could render it two ways, compare unequal, and never dampen — the guard surviving only on the order happening to hold still.
 It is fixed at both ends, because neither end alone is enough: the watcher now sorts at the source, which is the only fix that reaches the equality comparisons inside the watcher process itself, and the hook normalises what it reads, which is the only fix that reaches reports older watchers already wrote into a live transcript.
@@ -498,7 +504,7 @@ Narrowing the hook's list to match an older watcher would have been the wrong wa
 The non-terminal notices (`base_failure`, `ready_watching`, `blocked_watching`) are deliberately outside the set: the watcher keeps polling past them, so they are never the report a stop is being blocked over.
 Two combinations are the exception.
 A `base_failure` notice followed by `timeout` means the base stayed red for the whole watch budget, and the session has nothing to push while it does, so that report signs as `base_failure` with the notice's failed set and the timeout's head.
-Two of them at one head dampen like any other repeat.
+One of them dampens like any other heal event, and two at one head like any other repeat.
 Without it, a PR stacked on a red parent re-blocked the stop once per budget for as long as the parent stayed red.
 A `repeat_failure` or `repeat_report` notice followed by `timeout` is the watcher declining a report the session already had, so it signs as the event its `Already reported:` line names, with the notice's failed set and the timeout's head.
 Without that, the watcher's own dampening would have cost the hook its: a first report then a repeat-and-timeout never read as two runs of one event, and the stop re-blocked once per budget.
@@ -506,7 +512,7 @@ A bare `timeout` stays undampened: it can be a slow suite still pending, whose r
 
 ### The ask the session cannot act on
 
-Signature dampening needs two watcher reports, so it cannot reach the case where there are none.
+Signature dampening needs a watcher report, so it cannot reach the case where there are none.
 A session ends its turn, the hook asks for a watcher, the session launches nothing, and the next turn end asks again — identically, forever.
 
 The reason a session has no move is usually that concluding the PR was never its job.
