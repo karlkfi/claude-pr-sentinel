@@ -55,6 +55,10 @@ A reviewer can check this in one pass.
 Look for each negative in the diff and for the evidence named beside it.
 A negative with no evidence is either measured before merge or reworded into what the code positively does.
 
-The rule binds disclosures written or changed from here on.
-The sentences already in `PRIVACY.md` were written before it, and many state a negative with nothing beside it.
-Auditing them is its own backlog item.
+The sentences written before this rule were audited on 2026-12-13.
+Each negative now names a test or a dated reading, or was reworded into what the code does.
+
+`tests/test_privacy.py` backs most of the "no network access" and "writes nothing to disk" claims.
+It runs each Python component with network access refused, and records every connection attempt, process start and file write.
+It covers only the inputs it drives.
+A new code path that writes or connects needs a case there before a disclosure can cite the test for it.
