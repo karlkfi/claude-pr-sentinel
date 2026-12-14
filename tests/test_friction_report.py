@@ -16,6 +16,7 @@ real usage as zero.
 
 Fixture rule (as elsewhere in this suite): synthetic PR numbers and paths only.
 """
+import ast
 import io
 import json
 import os
@@ -72,6 +73,53 @@ GUARD_CATEGORIES = {
     "build_duplicate_reason": "duplicate",
     "overlap.build_reason": "overlap",
 }
+
+
+# Every report the guard hands to `additionalContext` without deciding, the
+# category each must classify as, and every text its builder can produce.
+REPORT_BUILDERS = {
+    "build_report": ("lenient", lambda: (
+        overlap.build_report([]),
+        overlap.build_report([("41", ["src/synthetic.py"], overlap.RANGED)]))),
+    "build_sibling_report": ("sibling", lambda: (
+        overlap.build_sibling_report(
+            [("41", ["src/synthetic.py"], overlap.RANGED)]),)),
+}
+
+
+def guard_report_sites():
+    """Every expression the guard hands to `emit_context`, and every one it
+    assigns to the `report` it holds for a later `emit_context`, read from
+    the parsed source so formatting cannot hide one."""
+    tree = ast.parse(GUARD.read_text(encoding="utf-8"))
+    sites = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "emit_context"):
+            sites += list(node.args) + [k.value for k in node.keywords]
+        elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) \
+                else [node.target]
+            if any(isinstance(t, ast.Name) and t.id == "report"
+                   for t in targets):
+                # An augmented assignment adds to the report, so its value
+                # is classified like any other.
+                sites.append(node.value)
+    return sites
+
+
+def report_site(node):
+    """'held' for the `report` name or an empty string, the overlap builder a
+    call names, or None for anything else."""
+    if isinstance(node, ast.Name) and node.id == "report":
+        return "held"
+    if isinstance(node, ast.Constant) and node.value == "":
+        return "held"
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "overlap"):
+        return node.func.attr
+    return None
 
 
 def guard_reason_builders():
@@ -870,7 +918,37 @@ class TestGuardContract(unittest.TestCase):
                              "%s no longer classifies as %s" % (name, expected))
 
     def test_every_category_has_a_hint(self):
-        self.assertEqual(set(fr.GUARD_CATEGORY) | {"other"}, set(fr.GUARD_HINT))
+        self.assertEqual(set(fr.GUARD_CATEGORY) | set(fr.REPORT_CATEGORY)
+                         | {"other"}, set(fr.GUARD_HINT))
+
+    def test_report_categories_cover_every_report(self):
+        """A new report the guard emits must be classified here, or it reads as
+        'other' — before Q70 it read as nothing at all, a silent defer. Every
+        `emit_context` argument must be `report` or a classified builder, and
+        every `report` assignment empty or a classified builder, so a report
+        reaching `emit_context` through any other name fails here."""
+        sites = guard_report_sites()
+        self.assertTrue(sites, "no report sites found in the guard")
+        named = set()
+        for node in sites:
+            name = report_site(node)
+            if name == "held":
+                continue
+            self.assertIn(name, REPORT_BUILDERS,
+                          "the guard reports %s, which this test does not "
+                          "classify" % ast.unparse(node))
+            named.add(name)
+        self.assertEqual(named, set(REPORT_BUILDERS))
+        for name, (expected, build) in REPORT_BUILDERS.items():
+            for text in build():
+                self.assertEqual(
+                    expected, fr.guard_category(text, fr.REPORT_CATEGORY),
+                    "%s no longer classifies as %s" % (name, expected))
+
+    def test_no_report_reads_as_a_deny_branch(self):
+        for name, (_expected, build) in REPORT_BUILDERS.items():
+            for text in build():
+                self.assertEqual("other", fr.guard_category(text), name)
 
     def test_an_unknown_reason_is_other(self):
         self.assertEqual("other", fr.guard_category("pr-sentinel: something "
@@ -1033,6 +1111,37 @@ class TestGuardDecisions(TranscriptCase):
         self.write([rec])
         self.assertEqual(0, self.report()["guard_total"])
 
+    def report_rec(self, text):
+        return rec_guard_allow(stdout=json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "additionalContext": text}}))
+
+    def test_each_report_is_its_own_category(self):
+        for name, (expected, build) in REPORT_BUILDERS.items():
+            with self.subTest(builder=name):
+                self.setUp()
+                self.write([self.report_rec(build()[0])])
+                r = self.report()
+                self.assertEqual({"report": 1}, dict(r["guard_verdicts"]))
+                self.assertEqual({expected: 1}, dict(r["guard_categories"]))
+                self.assertEqual(0, r["denies"])
+
+    def test_a_sibling_report_is_not_merged_into_the_lenient_count(self):
+        lenient = REPORT_BUILDERS["build_report"][1]()
+        sibling = REPORT_BUILDERS["build_sibling_report"][1]()
+        self.write([self.report_rec(lenient[0]), self.report_rec(lenient[1]),
+                    self.report_rec(sibling[0])])
+        self.assertEqual({"lenient": 2, "sibling": 1},
+                         dict(self.report()["guard_categories"]))
+
+    def test_context_without_the_opener_is_not_a_report(self):
+        self.write([self.report_rec("some other plugin's context")])
+        self.assertEqual(0, self.report()["guard_total"])
+
+    def test_an_unknown_report_is_other(self):
+        self.write([self.report_rec("pr-sentinel: a report not met yet")])
+        self.assertEqual({"other": 1},
+                         dict(self.report()["guard_categories"]))
+
     def test_a_silent_attachment_is_not_a_decision(self):
         self.write([rec_guard_allow(stdout="")])
         self.assertEqual(0, self.report()["guard_total"])
@@ -1157,6 +1266,17 @@ class TestOverrideBranches(TranscriptCase):
         self.assertEqual({"overlap": 1}, self.split(
             rec_bash('PR_SENTINEL_OVERRIDE=x ' + CREATE, background=True)))
 
+    def test_a_create_only_the_lenient_parse_reads_is_kept_apart(self):
+        """The guard reports on it and never denied it, so the override is the
+        guard's former silence at work rather than a deny routed around."""
+        command = "PR_SENTINEL_OVERRIDE=x gh pr create --title don't"
+        self.assertFalse(guard.is_pr_create(command))
+        self.assertEqual({"lenient-create": 1}, self.split(rec_bash(command)))
+
+    def test_a_strictly_parsed_create_is_still_overlap(self):
+        self.assertEqual({"overlap": 1}, self.split(
+            rec_bash("PR_SENTINEL_OVERRIDE=x gh pr create --title ok")))
+
     def test_overlap_is_read_before_the_poll(self):
         self.assertEqual({"overlap": 1}, self.split(
             rec_bash("PR_SENTINEL_OVERRIDE=x %s && gh run watch 9" % CREATE,
@@ -1171,7 +1291,8 @@ class TestOverrideBranchContract(unittest.TestCase):
         """A new deny branch in the guard must land here too, or its overrides
         fall into `none` and read as the escape hatch spent on nothing."""
         denies = set(fr.GUARD_CATEGORY) - {"auto-allow"}
-        self.assertEqual(denies | {"none"}, set(fr.OVERRIDE_BRANCH_HINT))
+        self.assertEqual(denies | {"none", "lenient-create"},
+                         set(fr.OVERRIDE_BRANCH_HINT))
 
     def test_the_prefix_needs_no_stripping(self):
         """Q33 asks for the branch the command would have drawn with the prefix

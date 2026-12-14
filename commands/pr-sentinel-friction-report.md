@@ -19,6 +19,8 @@ The report answers four questions:
   A high `degraded` count (`timeout`, `error`) means watches are ending with no verdict — raise `PR_SENTINEL_TIMEOUT`, or check that `gh` is authenticated.
 - **Events by repository** — where the CI time actually goes.
 - **Guard decisions** — what the PreToolUse guard did: `auto-allow` for the plugin's own watcher launch, and `poll`, `duplicate` or `overlap` for a deny.
+  `lenient` and `sibling` are reports, not denies: the overlap check spoke and refused nothing.
+  A rising `sibling` count means sessions are often naming a collision as planned, which loosens the check, so it is worth a look.
   Read the `PR_SENTINEL_OVERRIDE` count beneath it against the deny count: every downgrade is a deny the guard did not get to make, so a tally approaching the denies means the escape hatch is doing the guard's job.
   A non-zero hook-failure row is worth more attention than any of them — the guard never ran, so those calls went unguarded.
 

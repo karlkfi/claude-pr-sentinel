@@ -204,6 +204,10 @@ REPORT_LINES = 40
 #   deny    the error the blocked call handed back, whose text is the reason the
 #           guard printed, joined to its command by ``tool_use_id``. Claude Code
 #           2.1.281 and later put ``PreToolUse:<tool> hook error: `` ahead of it.
+#   report  an attachment like an allow's that carries ``additionalContext`` and
+#           no ``permissionDecision``: the overlap check speaking without
+#           deciding, so the call took the normal permission flow. See
+#           ``REPORT_CATEGORY``.
 #
 # A defer leaves neither, and three unlike things produce one: the guard had no
 # opinion; an escape-hatch downgrade removed the opinion it had (see
@@ -255,11 +259,27 @@ GUARD_CATEGORY = {
     'overlap':    re.compile(r'refusing `gh pr create`'),
 }
 
+# The guard's reports, one per builder in pr_sentinel_overlap.py, keyed on a
+# stable substring of its opener. Neither is a deny, so neither is in
+# GUARD_CATEGORY; test_report_categories_cover_every_report holds this mapping
+# to the guard's call sites.
+REPORT_CATEGORY = {
+    # build_report: a create only the lenient parse could read.
+    'lenient': re.compile(r'could not be parsed strictly'),
+    # build_sibling_report: a create naming its colliding PR as a sibling,
+    # where the deny was loosened to a report.
+    'sibling': re.compile(r'collides with an open PR its own --title or '
+                          r'--body names as a sibling'),
+}
+
 GUARD_HINT = {
     'auto-allow': 'watcher launches waved past the base Bash prompt',
     'poll':       'a foreground CI poll refused — the plugin earning its keep',
     'duplicate':  'a second watcher on a PR already being watched',
     'overlap':    'a `gh pr create` over an open PR\'s own lines',
+    'lenient':    'reported, not denied: a create only the lenient parse read',
+    'sibling':    'reported, not denied: a create naming its collision a '
+                  'sibling',
     'other':      'reason matched no known branch — the signatures have drifted',
 }
 
@@ -383,9 +403,9 @@ def nudge_context(rec):
     return ctx if ctx.startswith(NUDGE_PREFIX) else None
 
 
-def guard_category(reason):
+def guard_category(reason, categories=GUARD_CATEGORY):
     """The decision branch a guard reason came from, or 'other'."""
-    for name, rx in GUARD_CATEGORY.items():
+    for name, rx in categories.items():
         if rx.search(reason):
             return name
     return 'other'
@@ -419,6 +439,13 @@ def guard_decision(rec):
         return None
     hso = out.get('hookSpecificOutput') or {}
     decision = hso.get('permissionDecision')
+    if decision is None:
+        context = hso.get('additionalContext') or ''
+        if not OPENER.match(context):
+            return None
+        return {'decision': 'report',
+                'category': guard_category(context, REPORT_CATEGORY),
+                'command': ''}
     if decision not in ('allow', 'deny'):
         return None
     reason = hso.get('permissionDecisionReason') or ''
@@ -498,6 +525,8 @@ OVERRIDE_BRANCH_HINT = {
     'poll':      'a foreground poll the guard would have denied',
     'duplicate': 'a watcher launch, which is denied only when one is live',
     'overlap':   'a `gh pr create`, which is denied only when it overlaps',
+    'lenient-create': 'a create only the lenient parse reads — reported, '
+                      'never denied, so the prefix bought nothing',
     'none':      'no deny branch was reachable — the prefix bought nothing',
 }
 
@@ -506,8 +535,12 @@ def override_branch(command, background):
     """Which deny branch this overridden command was headed for, or 'none'.
 
     Walks `pr_sentinel_guard.run()`'s own order with the override condition
-    forced off: duplicate, then overlap, then the backgrounded early return,
-    then the poll deny. The prefix is left on the command — the guard's
+    forced off: duplicate, then overlap, then the lenient create, then the
+    backgrounded early return, then the poll deny. A create only the lenient
+    parse reads is reported on and returned from before the poll deny, so an
+    override on one bought nothing; it is kept apart from `none` because it is
+    the guard's former silence on that create, not a wasted prefix, that
+    taught sessions to write one. The prefix is left on the command — the guard's
     predicates strip leading assignments themselves, and the guard saw the
     prefix too, so stripping it here would be the less faithful reading.
 
@@ -533,6 +566,8 @@ def override_branch(command, background):
         return 'duplicate'
     if guard.is_pr_create(command):
         return 'overlap'
+    if guard.is_pr_create(command, lenient=True):
+        return 'lenient-create'
     if background:
         return 'none'   # the guard returns above the poll deny
     return 'poll' if guard.classify_poll(command) else 'none'
