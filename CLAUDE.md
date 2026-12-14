@@ -109,6 +109,8 @@ Twelve suites:
 - `tests/test_tokenize.py` — the shared bash tokenizer: heredoc bodies are text rather than commands, and the guard and the hook agree on a shared corpus so the two callers cannot drift apart again.
 - `tests/test_wiring.py` — the manifests/hook registration are valid and agree on version, the scripts exist and are executable, every `PR_SENTINEL_*` var the scripts read has a README Configuration row, and this list and its count match `tests/`.
 
+Prove each new test can fail by breaking the code it covers, and check the tree by comparison after a mutation sweep: `docs/development/testing.md`.
+
 **Never use real PR URLs, hostnames, or credential paths in fixtures.** Synthetic `owner/repo`, run ids, and PR numbers exercise identical code paths.
 
 ## Commits
