@@ -513,11 +513,21 @@ class ClassificationUnit(unittest.TestCase):
                            check=True)
             for flag in ("-C " + tmp, "-c push.default=current",
                          "--git-dir " + tmp + "/.git", "--work-tree " + tmp,
-                         "--namespace ns"):
+                         "--namespace ns", "--config-env core.foo=HOME",
+                         "--attr-source HEAD", "--shallow-file x",
+                         "--exec-path=" + tmp):
                 cmd = "git " + flag + " push origin claude/foo"
                 self.assertEqual(hook.detect_action(cmd, tmp), "git_push", cmd)
                 cmd = "git " + flag + " push origin v0.9.0"
                 self.assertIsNone(hook.detect_action(cmd, tmp), cmd)
+
+    def test_a_git_option_that_exits_runs_no_push(self):
+        # git prints and exits on each of these, so the push never runs
+        # (measured on git 2.55.0 against a bare remote; Q89).
+        for flag in ("--version", "-v", "-h", "--help", "--exec-path",
+                     "--html-path", "--list-cmds=main"):
+            cmd = "git " + flag + " push origin claude/foo"
+            self.assertIsNone(hook.detect_action(cmd), cmd)
 
     def test_joined_option_values_are_unaffected(self):
         # The `=`-joined spellings were already silent; they stay that way.
@@ -703,6 +713,12 @@ class PushDirectory(unittest.TestCase):
         # Each `-C` is taken relative to the one before, as git applies them.
         self.assertIsNone(hook.detect_action(
             "git -C " + self.tmp + " -C scratch push origin x", self.forge))
+        # A value-taking option before `-C` must not end the walk (Q89).
+        for flag in ("--config-env core.foo=HOME", "--attr-source HEAD"):
+            cmd = "git " + flag + " -C " + self.scratch + " push origin x"
+            self.assertIsNone(hook.detect_action(cmd, self.forge), cmd)
+            self.assertEqual(hook._git_cwd(cmd.split(), self.forge),
+                             self.scratch, cmd)
         for cmd in ("git --git-dir=../scratch/.git push origin x",
                     "GIT_DIR=../scratch/.git git push origin x"):
             self.assertIsNone(hook.detect_action(cmd, self.forge), cmd)

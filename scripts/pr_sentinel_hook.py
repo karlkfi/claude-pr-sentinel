@@ -68,10 +68,18 @@ def simple_commands(command):
     return tokenize.simple_commands(command, lenient=True)
 
 
-# `git`'s own options that take the next word as their value. git reads these
+# `git`'s own options that take the next word as their value, from git.c's
+# handle_options at v2.55.0 (`man git` omits `--shallow-file`). git reads these
 # by exact name, never by prefix.
 GIT_VALUE_FLAGS = frozenset((
-    '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path',
+    '-C', '-c', '--config-env', '--git-dir', '--work-tree', '--namespace',
+    '--attr-source', '--shallow-file',
+))
+# Options git acts on in place of the subcommand, so none after one runs. A bare
+# `--exec-path` prints the path; `--exec-path=<dir>` goes on to the subcommand.
+GIT_EXIT_FLAGS = frozenset((
+    '-h', '--help', '-v', '--version', '--exec-path', '--html-path',
+    '--man-path', '--info-path',
 ))
 
 # `git push`'s long options, from `git push --git-completion-helper-all` on git
@@ -121,6 +129,8 @@ def _read_push(args):
     the push option `-d` (Q75). Measured on git 2.55.0 against a bare remote."""
     i = 0
     while i < len(args) and len(args[i]) > 1 and args[i].startswith('-'):
+        if args[i] in GIT_EXIT_FLAGS or args[i].startswith('--list-cmds='):
+            return None
         i += 2 if args[i] in GIT_VALUE_FLAGS else 1
     if args[i:i + 1] != ['push']:
         return None
