@@ -151,6 +151,10 @@ PUSH_CORPUS = (
     "--ta origin claude/foo",
     "--t origin claude/foo",
     "--tags origin",
+    "origin :claude/foo",
+    "origin +:claude/foo",
+    "origin :",
+    "origin :refs/heads/nope claude/foo",
 )
 
 
@@ -217,6 +221,12 @@ class ClassificationUnit(unittest.TestCase):
     def test_ignore_git_push_delete(self):
         self.assertIsNone(hook.detect_action("git push origin --delete claude/foo"))
         self.assertIsNone(hook.detect_action("git push --tags"))
+        # An empty source deletes the destination (Q90).
+        self.assertIsNone(hook.detect_action("git push origin :claude/foo"))
+        self.assertIsNone(hook.detect_action(
+            "git push origin :claude/foo +:claude/bar"))
+        self.assertEqual(hook.detect_action(
+            "git push origin :claude/foo claude/bar"), "git_push")
 
     def test_a_push_that_sends_nothing_is_silent(self):
         # A dry run moves no ref and `--help` reads a manual page (Q63).
