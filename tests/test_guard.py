@@ -12,6 +12,8 @@ Two layers:
 """
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -291,6 +293,66 @@ class InlineOverrideUnit(unittest.TestCase):
             'gh run watch 5',
         ):
             self.assertEqual(guard.inline_override(cmd), "", cmd)
+
+
+class OverrideAdvice(unittest.TestCase):
+    """Q85: the override form the deny advises has to be one bash runs, and
+    one the guard then reads; the form it used to advise is neither."""
+
+    OLD = ('PR_SENTINEL_OVERRIDE="why" while :; do gh pr checks 9; '
+           'sleep 30; done')
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bash = shutil.which("bash")
+        if not cls.bash:
+            raise unittest.SkipTest("needs bash")
+
+    def parses(self, command):
+        """Whether bash accepts `command`, read with `-n` so nothing runs."""
+        return subprocess.run([self.bash, "-n", "-c", command],
+                              capture_output=True).returncode == 0
+
+    def advised(self, shape, command):
+        example = re.search(r'gh command itself: (.*?)\. Inside',
+                            guard.build_reason(shape)).group(1)
+        return (example.replace("…", ":").replace("<PR>", "9")
+                .replace("<command>", command))
+
+    def test_the_advised_forms_parse_and_override(self):
+        for shape, command in (("sleep_loop", ""),
+                               ("gh_run_watch", "gh run watch 5"),
+                               ("gh_pr_checks_watch", "gh pr checks 9 --watch")):
+            advised = self.advised(shape, command)
+            self.assertTrue(self.parses(advised), advised)
+            self.assertEqual(guard.inline_override(advised), "why this once",
+                             advised)
+            self.assertIsNotNone(guard.classify_poll(advised), advised)
+
+    def test_the_old_loop_advice_does_not_parse_and_is_denied(self):
+        self.assertFalse(self.parses(self.OLD))
+        self.assertEqual(guard.inline_override(self.OLD), "")
+        out, _, _ = run_guard(bash_payload(self.OLD))
+        hso = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(hso["permissionDecision"], "deny")
+        self.assertIn("while …; do PR_SENTINEL_OVERRIDE=",
+                      hso["permissionDecisionReason"])
+
+    def test_a_prefix_bash_rejects_does_not_count(self):
+        for command in (
+                'PR_SENTINEL_OVERRIDE=why until gh pr checks 9; do sleep 1; done',
+                'PR_SENTINEL_OVERRIDE=why if true; then gh run watch 5; fi',
+                'PR_SENTINEL_OVERRIDE=why for i in 1; do gh run watch 5; done',
+                'PR_SENTINEL_OVERRIDE=why { gh run watch 5; }'):
+            self.assertFalse(self.parses(command), command)
+            self.assertEqual(guard.inline_override(command), "", command)
+
+    def test_a_statement_before_the_loop_still_counts(self):
+        """bash runs it, and it states the reason; the advice does not name it."""
+        command = ('PR_SENTINEL_OVERRIDE=why; while :; do gh pr checks 9; '
+                   'sleep 30; done')
+        self.assertTrue(self.parses(command))
+        self.assertEqual(guard.inline_override(command), "why")
 
 
 class WatcherLaunchUnit(unittest.TestCase):
