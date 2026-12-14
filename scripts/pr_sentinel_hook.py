@@ -170,13 +170,17 @@ def _read_push(args):
         else:
             positionals.append(arg)
     tags_only = flags['tags'] and len(positionals) <= 2
-    # `:dst` deletes dst; a bare `:` is the matching push and sends branches.
-    deletes = positionals[2:] and all(
-        r.lstrip('+').startswith(':') and r.lstrip('+') != ':'
-        for r in positionals[2:])
+    deletes = positionals[2:] and all(map(_is_deletion_ref, positionals[2:]))
     sends = not (refused or flags['delete'] or flags['dry-run'] or tags_only
                  or deletes)
     return positionals, sends
+
+
+def _is_deletion_ref(ref):
+    """True for `:dst`, which deletes dst. A bare `:` is the matching push and
+    sends branches."""
+    ref = ref.lstrip('+')
+    return ref.startswith(':') and ref != ':'
 
 
 def _strip_env_prefix(argv):
@@ -429,14 +433,15 @@ def classify_command(argv, cwd=None):
             # work — nothing on the other end can hold a pull request (#106).
             if _is_local_push_url(_push_url(remote, cwd)):
                 return None
-            # A push whose every refspec is a tag or the default branch is a
-            # release cut, not PR work — neither ever has a PR of its own.
+            # A push whose every refspec is a tag, the default branch or a
+            # deletion is a release cut, not PR work — none has a PR of its own.
             # non_flags[1] is the remote, so refspecs start at [2]; a push that
             # names none sends whatever local config implies (Q14).
             refspecs = non_flags[2:] or _implied_refspecs(remote, cwd)
             if refspecs:
                 default = _default_branch(remote, cwd)
-                if all(_is_tag_ref(r, cwd) or _is_default_branch_ref(r, default, cwd)
+                if all(_is_deletion_ref(r) or _is_tag_ref(r, cwd)
+                       or _is_default_branch_ref(r, default, cwd)
                        for r in refspecs):
                     return None
             return 'git_push'
