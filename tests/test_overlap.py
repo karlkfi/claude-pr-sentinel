@@ -37,6 +37,7 @@ import textwrap
 import time
 import unittest
 from importlib import util
+from unittest import mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -105,6 +106,37 @@ SLOW_STUB = textwrap.dedent(
     """
 )
 
+# How many leading argv tokens name a timed-out probe. Four, because every git
+# probe opens `git -C <root>`, so the subcommand is the fourth token: at three,
+# every git call in the module shared one label. `base_ref` and
+# `current_branch` both spell `symbolic-ref --short --quiet <ref>` and still
+# share one; no width separates them before the ref name.
+LABEL_TOKENS = 4
+
+
+def probe_label(argv):
+    """The name a timed-out probe is reported under in `PROBE_TIMED_OUT`."""
+    return " ".join(argv[:LABEL_TOKENS])
+
+
+# git's own options that take their value as the next word.
+GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                     "--config-env"}
+
+
+def git_subcommand(argv):
+    """The subcommand a git argv runs, read the way git reads it rather than
+    from a fixed position, so it cannot agree with `probe_label` by
+    construction."""
+    args = iter(argv[1:])
+    for arg in args:
+        if arg in GIT_VALUE_OPTIONS:
+            next(args, None)
+        elif not arg.startswith("-"):
+            return arg
+    return ""
+
+
 # `overlapping_prs` in a subprocess, so PATH and env are the real thing.
 #
 # `capture` is wrapped rather than read afterwards: a timeout is the one
@@ -125,7 +157,7 @@ PROBE = textwrap.dedent(
     def capture(argv, *args, **kwargs):
         status, out = inner(argv, *args, **kwargs)
         if status is o.TIMED_OUT:
-            timed_out.append(" ".join(argv[:3]))
+            timed_out.append(" ".join(argv[:{label_tokens}]))
         return status, out
 
 
@@ -313,7 +345,8 @@ class Scenario:
         that never answered as an answer. Pass `allow_timeout` where the
         fail-open is the thing under test.
         """
-        code = PROBE.format(scripts=str(REPO / "scripts"),
+        code = PROBE.format(label_tokens=LABEL_TOKENS,
+                            scripts=str(REPO / "scripts"),
                             cwd=str(self.root), base=base)
         proc = subprocess.run(["python3", "-c", code], capture_output=True,
                               text=True, env=self.env(extra_env),
@@ -459,6 +492,64 @@ class TimeoutScale(unittest.TestCase):
         self.assertEqual(seen, [0.2, overlap.PROBE_TIMEOUT * 10],
                          "an explicit budget must pass through unscaled and "
                          "an omitted one must arrive scaled")
+
+
+class ProbeLabels(unittest.TestCase):
+    """The name `PROBE_TIMED_OUT` gives a timed-out probe has to say which
+    call it was. No test here can make a git probe time out while `gh pr list`
+    does not, which is the loaded-workstation case, so the labels are pinned
+    apart directly over every argv one real `overlapping_prs` run sends."""
+
+    def recorded_argvs(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+        s = Scenario(tmp, {"app.py": numbered(80)},
+                     {"app.py": numbered(80, 40, "OURS")})
+        s.branch_off("other", {"app.py": numbered(80, 40, "THEIRS")})
+        s.pr_list([(7, "other", ["app.py"], s.oid("other"))])
+        s.pr_diff(7, "app.py", 40)
+        seen, real = [], overlap.capture
+
+        def record(argv, *args, **kwargs):
+            seen.append(list(argv))
+            status, out = real(argv, *args, **kwargs)
+            if status is overlap.TIMED_OUT:
+                raise AssertionError(PROBE_TIMED_OUT % probe_label(argv))
+            return status, out
+
+        with mock.patch.dict(os.environ, s.env(), clear=True), \
+                mock.patch.object(overlap, "capture", record):
+            hits = overlap.overlapping_prs(str(s.root))
+        # The control: the run reached the trial merge, so it took every
+        # kind of probe the deny path has, not a short-circuited few.
+        self.assertEqual(hits, [(7, ["app.py"], overlap.MERGED)])
+        return seen
+
+    def test_every_git_operation_gets_its_own_label(self):
+        by_label = {}
+        for argv in self.recorded_argvs():
+            if argv[0] == "git":
+                by_label.setdefault(probe_label(argv), set()).add(
+                    git_subcommand(argv))
+        operations = set().union(*by_label.values())
+        self.assertLessEqual(
+            {"rev-parse", "symbolic-ref", "diff", "merge-base", "merge-tree"},
+            operations)
+        for label, ops in by_label.items():
+            self.assertEqual(len(ops), 1,
+                             "%r names %s" % (label, sorted(ops)))
+
+    def test_the_gh_probes_stay_readable(self):
+        labels = {probe_label(argv) for argv in self.recorded_argvs()
+                  if argv[0] == "gh"}
+        self.assertEqual(labels, {"gh pr list --state", "gh pr diff 7"})
+
+    def test_the_probe_reports_with_the_same_width(self):
+        """`probe_label` is what the tests above pin; the subprocess template
+        is what reports. They have to be the one expression."""
+        code = PROBE.format(label_tokens=LABEL_TOKENS, scripts="", cwd="",
+                            base="")
+        self.assertIn('" ".join(argv[:%d])' % LABEL_TOKENS, code)
 
 
 class HunkParsing(unittest.TestCase):
