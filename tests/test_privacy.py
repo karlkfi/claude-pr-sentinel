@@ -315,8 +315,7 @@ class Hooks(unittest.TestCase):
         self.assertNotIn(str(body), kinds(events, "read"))
         self.assertNotIn("notes.md", " ".join(kinds(events, "read")))
         self.assertNotIn("notes.md", " ".join(
-            arg for argv in kinds(events, "exec") for arg in argv[1:]
-            if arg != command))
+            arg for argv in kinds(events, "exec") for arg in argv))
         programs = [os.path.basename(a[0]) for a in kinds(events, "exec")]
         self.assertIn("gh", programs)
         events, proc = self.pre_tool_use(
