@@ -98,8 +98,9 @@ and waiting on the project's gate, which is exactly when a relaunch has no move
 available (#50), and the push check stands in for the second report's head SHA.
 It reads only the transcript's own command strings, tokenized; any `git … push`
 counts, a deletion or a failed push included, so the error is toward blocking.
-A push this session made through a wrapper, or one made from outside it, leaves
-no such call, and gets the warning where a relaunch would have earned a block.
+A push made through a wrapper script, through a shell tool other than Bash, or
+from outside this session leaves no such call, and gets the warning where a
+relaunch would have earned a block.
 
 The same dampening covers the case with no watcher report at all: a PR this hook
 already blocked over once, with no watcher launched since, is warned about
@@ -422,6 +423,10 @@ def _is_pr_create(command):
     return guard.is_pr_create(command, lenient=True)
 
 
+# Shells whose `-c` string is itself a command line.
+_SHELLS = frozenset(('bash', 'sh', 'zsh', 'dash'))
+
+
 def _pr_close_targets(command):
     """PR numbers a `gh pr merge`/`gh pr close` in this command concludes.
     Tokenized like `_is_pr_create`: a heredoc or a quoted string that only
@@ -438,14 +443,22 @@ def _pr_close_targets(command):
 
 
 def _runs_git_push(command):
-    """True if any simple command in `command` is `git … push`. Deliberately
-    looser than the PostToolUse classifier, which resolves the remote with local
-    `git` reads: here a false positive only costs a block, so a deletion, a
-    push to a scratch remote and a push that failed all count."""
+    """True if any simple command in `command` carries a `git` word followed by
+    `push`, which reaches through `timeout`, `sudo`, `env`, `xargs` and the like
+    without naming them, and into a `bash -c` string. Deliberately looser than
+    the PostToolUse classifier, which resolves the remote with local `git`
+    reads: here a false positive only costs a block, so a deletion, a failed
+    push and an `echo git push` all count."""
     for group in guard.tokenize.simple_commands(command, True):
-        argv = guard._strip_env_prefix(list(group))
-        if argv and os.path.basename(argv[0]) == 'git' and 'push' in argv[1:]:
-            return True
+        for i, word in enumerate(group):
+            base = os.path.basename(word)
+            if base == 'git' and 'push' in group[i + 1:]:
+                return True
+            if base in _SHELLS:
+                for flag, arg in zip(group[i + 1:], group[i + 2:]):
+                    if (flag.startswith('-') and 'c' in flag
+                            and _runs_git_push(arg)):
+                        return True
     return False
 
 
@@ -757,6 +770,8 @@ def _analyze(path):
     launched_since_ask = set()  # ... of those, ones watched since that block
     app_pr = False             # the session called the desktop app's PR tools
     notified_at = {}           # completed launch id -> line of its notification
+                               # (the exit-time enqueue; a resumed session may
+                               # keep only the later delivery)
     last_push = -1             # line of the last Bash call that ran `git push`
 
     try:
