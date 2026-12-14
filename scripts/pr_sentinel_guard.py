@@ -223,9 +223,10 @@ _ASSIGNMENT_RE = re.compile(r'\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z', re.S)
 
 
 def _strip_env_prefix(argv):
-    """Drop leading reserved words and NAME=VALUE assignments so `then
-    GH_TOKEN=x gh run watch` still resolves to `gh` (Q73)."""
-    argv = tokenize.split_reserved(argv)[1]
+    """Drop leading reserved words, wrappers and NAME=VALUE assignments so
+    `then GH_TOKEN=x gh run watch` (Q73) and `env gh run watch` (Q84) still
+    resolve to `gh`."""
+    argv = tokenize.split_command(argv)[1]
     i = 0
     while i < len(argv) and _ASSIGNMENT_RE.match(argv[i]):
         i += 1

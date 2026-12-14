@@ -248,8 +248,14 @@ class ReservedWordCdUnit(unittest.TestCase):
         for cmd in ("if c; then cd /b; fi; gh pr create",
                     "if c; then :; else cd /b; fi; gh pr create",
                     "for d in x; do cd /b; done; gh pr create",
-                    "function f { cd /b; }; gh pr create"):
+                    "function f { cd /b; }; f; gh pr create"):
             self.assertIsNone(guard.pr_create_cwd("/a", cmd), cmd)
+
+    def test_a_cd_in_a_function_never_called_does_not_move(self):
+        """Q87: bash runs nothing in the body, so the create runs where it was."""
+        for cmd in ("function f { cd /b; }; gh pr create",
+                    "f() { cd /b; }; gh pr create"):
+            self.assertEqual(guard.pr_create_cwd("/a", cmd), "/a", cmd)
 
 
 class InlineOverrideUnit(unittest.TestCase):
