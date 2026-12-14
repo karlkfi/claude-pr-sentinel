@@ -676,8 +676,8 @@ class PushDirectory(unittest.TestCase):
         for cmd in ("if false; then cd " + self.scratch + "; fi; git push origin x",
                     "if c; then :; else cd " + self.scratch + "; fi; git push origin x",
                     "for d in; do cd " + self.scratch + "; done; git push origin x",
-                    "function f { cd " + self.scratch + "; }; git push origin x",
-                    "f() { cd " + self.scratch + "; }; git push origin x"):
+                    "function f { cd " + self.scratch + "; }; f; git push origin x",
+                    "f() { cd " + self.scratch + "; }; f; git push origin x"):
             self.assertEqual(hook.detect_action(cmd, self.forge), "git_push", cmd)
 
     def test_a_cd_behind_env_moves_nothing(self):
@@ -688,6 +688,13 @@ class PushDirectory(unittest.TestCase):
             self.assertEqual(hook.detect_action(cmd, self.forge), "git_push", cmd)
         self.assertIsNone(hook.detect_action(
             "command cd " + self.scratch + " && git push origin x", self.forge))
+
+    def test_a_cd_in_a_function_never_called_does_not_move(self):
+        """Q87: bash runs nothing in the body, so from the scratch repo the
+        push stays there and is silent."""
+        for cmd in ("function f { cd " + self.forge + "; }; git push origin x",
+                    "f() { cd " + self.forge + "; }; git push origin x"):
+            self.assertIsNone(hook.detect_action(cmd, self.scratch), cmd)
 
     def test_cd_into_a_scratch_repo_is_silent(self):
         # The observed shape: a forge session building a throwaway repo.
