@@ -68,10 +68,18 @@ def simple_commands(command):
     return tokenize.simple_commands(command, lenient=True)
 
 
-# `git`'s own options that take the next word as their value. git reads these
+# `git`'s own options that take the next word as their value, from git.c's
+# handle_options at v2.55.0 (`man git` omits `--shallow-file`). git reads these
 # by exact name, never by prefix.
 GIT_VALUE_FLAGS = frozenset((
-    '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path',
+    '-C', '-c', '--config-env', '--git-dir', '--work-tree', '--namespace',
+    '--attr-source', '--shallow-file',
+))
+# Options git acts on in place of the subcommand, so none after one runs. A bare
+# `--exec-path` prints the path; `--exec-path=<dir>` goes on to the subcommand.
+GIT_EXIT_FLAGS = frozenset((
+    '-h', '--help', '-v', '--version', '--exec-path', '--html-path',
+    '--man-path', '--info-path',
 ))
 
 # `git push`'s long options, from `git push --git-completion-helper-all` on git
@@ -113,7 +121,8 @@ def _read_push(args):
     """For a `git` argv after `git` itself: (positionals, sends) when it runs
     `push`, else None. `positionals` starts at `push`, then the remote and the
     refspecs, with every option and its value removed. `sends` is False for a
-    push that moves no branch: a deletion, a dry run, help, an option git
+    push that moves no branch: a deletion, by `--delete` or by refspecs that
+    are all `:dst`, a dry run, help, an option git
     refuses, or `--tags` with no refspec, which sends only tags. Beside a
     refspec, `--tags` adds the tags and the refspec is pushed as usual.
 
@@ -121,6 +130,8 @@ def _read_push(args):
     the push option `-d` (Q75). Measured on git 2.55.0 against a bare remote."""
     i = 0
     while i < len(args) and len(args[i]) > 1 and args[i].startswith('-'):
+        if args[i] in GIT_EXIT_FLAGS or args[i].startswith('--list-cmds='):
+            return None
         i += 2 if args[i] in GIT_VALUE_FLAGS else 1
     if args[i:i + 1] != ['push']:
         return None
@@ -159,8 +170,17 @@ def _read_push(args):
         else:
             positionals.append(arg)
     tags_only = flags['tags'] and len(positionals) <= 2
-    sends = not (refused or flags['delete'] or flags['dry-run'] or tags_only)
+    deletes = positionals[2:] and all(map(_is_deletion_ref, positionals[2:]))
+    sends = not (refused or flags['delete'] or flags['dry-run'] or tags_only
+                 or deletes)
     return positionals, sends
+
+
+def _is_deletion_ref(ref):
+    """True for `:dst`, which deletes dst. A bare `:` is the matching push and
+    sends branches."""
+    ref = ref.lstrip('+')
+    return ref.startswith(':') and ref != ':'
 
 
 def _strip_env_prefix(argv):
@@ -413,14 +433,15 @@ def classify_command(argv, cwd=None):
             # work — nothing on the other end can hold a pull request (#106).
             if _is_local_push_url(_push_url(remote, cwd)):
                 return None
-            # A push whose every refspec is a tag or the default branch is a
-            # release cut, not PR work — neither ever has a PR of its own.
+            # A push whose every refspec is a tag, the default branch or a
+            # deletion is a release cut, not PR work — none has a PR of its own.
             # non_flags[1] is the remote, so refspecs start at [2]; a push that
             # names none sends whatever local config implies (Q14).
             refspecs = non_flags[2:] or _implied_refspecs(remote, cwd)
             if refspecs:
                 default = _default_branch(remote, cwd)
-                if all(_is_tag_ref(r, cwd) or _is_default_branch_ref(r, default, cwd)
+                if all(_is_deletion_ref(r) or _is_tag_ref(r, cwd)
+                       or _is_default_branch_ref(r, default, cwd)
                        for r in refspecs):
                     return None
             return 'git_push'
@@ -431,10 +452,15 @@ def detect_action(command, cwd=None):
     """The most relevant action across all simple commands in the string, each
     classified in the directory the `cd`s before it leave the shell in (Q51).
     A `cd` in a branch or loop body may not have run, so it leaves the
-    directory unknown, which nudges (Q73)."""
+    directory unknown, which nudges (Q73). So does one behind `&&` or `||`,
+    unless only `&&` joins it to the command: `a && cd x && git push` pushes
+    only if the `cd` ran (Q83)."""
     scoped = _may_scope_a_cd(command)
     action = None
-    for group in simple_commands(command):
+    held = None   # the join of a `cd` known to have run only while `&&` follows
+    for join, group in tokenize.joined_commands(command, lenient=True):
+        if held and not held == join == '&&':
+            cwd, held = UNKNOWN_DIR, None
         # `then git push` is a push and `then cd x` a cd: both readers below
         # take the command after any reserved words (Q73).
         prefix, argv = tokenize.split_reserved(group)
@@ -445,6 +471,8 @@ def detect_action(command, cwd=None):
             action = 'git_push'
         moved = _after_cd(argv, cwd)
         unsure = scoped or not tokenize.UNSURE_PREFIX.isdisjoint(prefix)
+        if moved is not cwd and join and not unsure:
+            held = join
         cwd = UNKNOWN_DIR if unsure and moved is not cwd else moved
     return action
 

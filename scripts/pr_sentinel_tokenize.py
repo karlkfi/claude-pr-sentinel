@@ -156,20 +156,41 @@ def simple_commands(command, lenient=False):
     `lenient` picks what an unbalanced quote costs: False returns `[]` so the
     caller defers on the whole string, True retries line by line.
     """
+    return [argv for _, argv in joined_commands(command, lenient)]
+
+
+def _join(token):
+    """'&&' or '||' for the operator that makes the next command conditional,
+    None for a redirect, which runs nothing, and '' for any other separator."""
+    if '<' in token or '>' in token:
+        return None
+    token = token.replace('\n', '')
+    return token if token in ('&&', '||') else ''
+
+
+def joined_commands(command, lenient=False):
+    """`simple_commands`, each as (join, argv): '&&' or '||' when the command
+    is the right side of one, else ''. A redirect's target is split off as a
+    group of its own and keeps the join of the command it belongs to, and a
+    newline after `&&` or `||` continues the list, as in bash."""
     try:
         tokens = lex(command)
     except ValueError:
         if not lenient:
             return []
         tokens = lex_by_line(command)
-    groups, cur = [], []
+    groups, cur, join = [], [], ''
     for token in strip_heredoc_bodies(tokens):
-        if _is_operator(token):
-            if cur:
-                groups.append(cur)
-            cur = []
-        else:
+        if not _is_operator(token):
             cur.append(token)
+            continue
+        flushed = bool(cur)
+        if cur:
+            groups.append((join, cur))
+            cur = []
+        kind = _join(token)
+        if kind is not None and (flushed or kind or token.strip('\n')):
+            join = kind
     if cur:
-        groups.append(cur)
+        groups.append((join, cur))
     return groups

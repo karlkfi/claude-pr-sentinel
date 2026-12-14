@@ -151,6 +151,10 @@ PUSH_CORPUS = (
     "--ta origin claude/foo",
     "--t origin claude/foo",
     "--tags origin",
+    "origin :claude/foo",
+    "origin +:claude/foo",
+    "origin :",
+    "origin :refs/heads/nope claude/foo",
 )
 
 
@@ -217,6 +221,25 @@ class ClassificationUnit(unittest.TestCase):
     def test_ignore_git_push_delete(self):
         self.assertIsNone(hook.detect_action("git push origin --delete claude/foo"))
         self.assertIsNone(hook.detect_action("git push --tags"))
+        # An empty source deletes the destination (Q90).
+        self.assertIsNone(hook.detect_action("git push origin :claude/foo"))
+        self.assertIsNone(hook.detect_action(
+            "git push origin :claude/foo +:claude/bar"))
+        self.assertEqual(hook.detect_action(
+            "git push origin :claude/foo claude/bar"), "git_push")
+
+    def test_a_deletion_beside_a_release_cut_is_silent(self):
+        # git 2.55.0 deletes claude/foo and advances main: no PR work.
+        with tempfile.TemporaryDirectory() as tmp:
+            make_repo_with_default(tmp, "main")
+            subprocess.run(["git", "remote", "add", "origin",
+                            "https://github.com/owner/repo.git"], cwd=tmp,
+                           check=True)
+            for ref in ("main", "v0.9.0"):
+                cmd = "git push origin :claude/foo " + ref
+                self.assertIsNone(hook.detect_action(cmd, tmp), cmd)
+            self.assertEqual(hook.detect_action(
+                "git push origin :claude/foo claude/bar", tmp), "git_push")
 
     def test_a_push_that_sends_nothing_is_silent(self):
         # A dry run moves no ref and `--help` reads a manual page (Q63).
@@ -513,11 +536,21 @@ class ClassificationUnit(unittest.TestCase):
                            check=True)
             for flag in ("-C " + tmp, "-c push.default=current",
                          "--git-dir " + tmp + "/.git", "--work-tree " + tmp,
-                         "--namespace ns"):
+                         "--namespace ns", "--config-env core.foo=HOME",
+                         "--attr-source HEAD", "--shallow-file x",
+                         "--exec-path=" + tmp):
                 cmd = "git " + flag + " push origin claude/foo"
                 self.assertEqual(hook.detect_action(cmd, tmp), "git_push", cmd)
                 cmd = "git " + flag + " push origin v0.9.0"
                 self.assertIsNone(hook.detect_action(cmd, tmp), cmd)
+
+    def test_a_git_option_that_exits_runs_no_push(self):
+        # git prints and exits on each of these, so the push never runs
+        # (measured on git 2.55.0 against a bare remote; Q89).
+        for flag in ("--version", "-v", "-h", "--help", "--exec-path",
+                     "--html-path", "--list-cmds=main"):
+            cmd = "git " + flag + " push origin claude/foo"
+            self.assertIsNone(hook.detect_action(cmd), cmd)
 
     def test_joined_option_values_are_unaffected(self):
         # The `=`-joined spellings were already silent; they stay that way.
@@ -680,6 +713,29 @@ class PushDirectory(unittest.TestCase):
                     "f() { cd " + self.scratch + "; }; git push origin x"):
             self.assertEqual(hook.detect_action(cmd, self.forge), "git_push", cmd)
 
+    def test_a_cd_behind_and_or_may_not_have_run(self):
+        """In each, bash 5.3.15 runs the push without having run the `cd`
+        (Q83), so the push's directory is unknown, which nudges."""
+        s = self.scratch
+        for cmd in ("false && cd " + s + "; git push origin x",
+                    "true || cd " + s + "; git push origin x",
+                    "false && cd " + s + " || git push origin x",
+                    "true || cd " + s + " && git push origin x",
+                    "false && cd " + s + " 2>/dev/null\ngit push origin x"):
+            self.assertEqual(hook.detect_action(cmd, self.forge), "git_push",
+                             cmd)
+
+    def test_a_cd_joined_to_the_push_by_and_ran(self):
+        """The push runs only if every `&&` before it passed, the `cd` among
+        them, so the push is read in the `cd`'s directory."""
+        s = self.scratch
+        for cmd in ("true && cd " + s + " && git push origin x",
+                    "true && cd " + s + " 2>/dev/null && git push origin x",
+                    "true &&\ncd " + s + " &&\ngit push origin x",
+                    "true && cd " + s + " && \ngit push origin x",
+                    "git fetch && cd " + s + " && git add . && git push origin x"):
+            self.assertIsNone(hook.detect_action(cmd, self.forge), cmd)
+
     def test_cd_into_a_scratch_repo_is_silent(self):
         # The observed shape: a forge session building a throwaway repo.
         for cmd in ("cd " + self.scratch + " && git push origin abc:refs/x",
@@ -703,6 +759,12 @@ class PushDirectory(unittest.TestCase):
         # Each `-C` is taken relative to the one before, as git applies them.
         self.assertIsNone(hook.detect_action(
             "git -C " + self.tmp + " -C scratch push origin x", self.forge))
+        # A value-taking option before `-C` must not end the walk (Q89).
+        for flag in ("--config-env core.foo=HOME", "--attr-source HEAD"):
+            cmd = "git " + flag + " -C " + self.scratch + " push origin x"
+            self.assertIsNone(hook.detect_action(cmd, self.forge), cmd)
+            self.assertEqual(hook._git_cwd(cmd.split(), self.forge),
+                             self.scratch, cmd)
         for cmd in ("git --git-dir=../scratch/.git push origin x",
                     "GIT_DIR=../scratch/.git git push origin x"):
             self.assertIsNone(hook.detect_action(cmd, self.forge), cmd)
