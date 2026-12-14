@@ -380,7 +380,7 @@ def merge_conflicts(root, ours, theirs):
     return {f for f in fields[1:] if f}
 
 
-def same_edits(root, fork, tip, head):
+def same_edits(root, fork, tip, head, base):
     """The paths where this branch and `head` made one identical edit.
 
     Each side is diffed from where it left the base line: this branch from
@@ -389,12 +389,17 @@ def same_edits(root, fork, tip, head):
     as its own edit: a file this branch deletes and that PR predates reads as
     one edit. Commits both sides carry still count, so a second PR on this
     branch's own commits is a duplicate.
+
+    An edit `base` has made since `fork` is nobody's duplicate: a PR newer than
+    the fork carries it as its own, and a stack whose parent was squash-merged
+    still carries the parent's. Both sides stay numbered from `fork`, so it is
+    dropped from this branch's side rather than renumbering the PR's.
     """
-    base = (git(root, 'merge-base', fork, head) or '').strip()
-    if not base:
+    theirs_from = (git(root, 'merge-base', fork, head) or '').strip()
+    if not theirs_from:
         return set()
     mine = changed_edits(root, fork, tip)
-    theirs = changed_edits(root, base, head)
+    theirs = changed_edits(root, theirs_from, head)
     if not mine or not theirs:
         return set()
 
@@ -402,10 +407,13 @@ def same_edits(root, fork, tip, head):
         return {(p, span, tuple(rm), tuple(add))
                 for p, span, rm, add, _touches in edits}
 
-    return {key[0] for key in keys(mine) & keys(theirs)}
+    landed = set()
+    if contains(root, fork, base):
+        landed = keys(changed_edits(root, fork, base) or [])
+    return {key[0] for key in (keys(mine) - landed) & keys(theirs)}
 
 
-def collisions(root, fork, tip, head):
+def collisions(root, fork, tip, head, base):
     """The paths where landing this branch beside `head` collides, or None when
     no trial merge can say — the head is not here, or git would not try.
 
@@ -419,7 +427,7 @@ def collisions(root, fork, tip, head):
         return None
     if conflicts:
         conflicts -= merge_conflicts(root, fork, head) or set()
-    return conflicts | same_edits(root, fork, tip, head)
+    return conflicts | same_edits(root, fork, tip, head, base)
 
 
 def is_ignored(path, patterns):
@@ -598,7 +606,7 @@ def overlapping_prs(cwd, declared_base='', head='', repo=''):
         if not shared:
             continue
         basis = RANGED if theirs is not None else PATHED
-        collided = collisions(root, fork, tip, pr.get('headRefOid'))
+        collided = collisions(root, fork, tip, pr.get('headRefOid'), base)
         if collided is not None:
             shared, basis = [p for p in shared if p in collided], MERGED
         elif basis == RANGED:            # no merge ran: predict what it would say

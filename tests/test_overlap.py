@@ -1255,9 +1255,10 @@ class StalePrSameEdits(unittest.TestCase):
                           delete_row=True)
         fork = s.oid("origin/main")
         self.assertEqual(
-            overlap.same_edits(str(s.root), fork, "HEAD", s.oid("old")), set())
+            overlap.same_edits(str(s.root), fork, "HEAD", s.oid("old"),
+                               "origin/main"), set())
         self.assertNotIn("docs/row.md", overlap.collisions(
-            str(s.root), fork, "HEAD", s.oid("old")))
+            str(s.root), fork, "HEAD", s.oid("old"), "origin/main"))
 
     def test_a_stale_prs_identical_edit_still_counts(self):
         """The duplicate the check is for survives the change of base."""
@@ -1265,8 +1266,80 @@ class StalePrSameEdits(unittest.TestCase):
         s = self.scenario(same, same, delete_row=False)
         fork = s.oid("origin/main")
         self.assertEqual(
-            overlap.same_edits(str(s.root), fork, "HEAD", s.oid("old")),
+            overlap.same_edits(str(s.root), fork, "HEAD", s.oid("old"),
+                               "origin/main"),
             {"app.py"})
+
+
+class LandedSameEdits(unittest.TestCase):
+    """An edit `main` already holds is nobody's duplicate. Two shapes put one
+    on this branch's side of the identical-edit check: an open PR newer than
+    this branch's fork carries `main`'s later changes as its own, and a stack
+    whose parent was squash-merged still carries the parent's edit."""
+
+    def advance_main(self, s, files):
+        git(s.root, "checkout", "-q", "main")
+        s._write(files)
+        git(s.root, "commit", "-qam", "main moves")
+        git(s.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(s.root, "checkout", "-q", "feature")
+
+    def scenario(self, ours):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+        return Scenario(tmp, {"app.py": numbered(80)}, {"app.py": ours})
+
+    def same(self, s, head):
+        fork = overlap.git(str(s.root), "merge-base", "HEAD",
+                           "origin/main").strip()
+        return overlap.same_edits(str(s.root), fork, "HEAD", s.oid(head),
+                                  "origin/main")
+
+    def test_main_landing_this_branchs_fix_is_not_a_newer_prs_edit(self):
+        s = self.scenario(numbered(80, 60, "FIX"))
+        self.advance_main(s, {"app.py": numbered(80, 60, "FIX")})
+        s.branch_off("newer", {"app.py": numbered(80, 60, "FIX").replace(
+            "line 10\n", "THEIRS\n")})
+        self.assertEqual(self.same(s, "newer"), set())
+
+    def test_a_newer_pr_editing_beside_a_landed_fix_is_not_denied(self):
+        s = self.scenario(numbered(80, 60, "FIX"))
+        self.advance_main(s, {"app.py": numbered(80, 60, "FIX")})
+        s.branch_off("newer", {"app.py": numbered(80, 60, "FIX").replace(
+            "line 64\n", "THEIRS\n")})
+        s.pr_list([(9, "newer", ["app.py"], s.oid("newer"))])
+        s.pr_diff(9, "app.py", 64)
+        self.assertEqual(s.hits(), [])
+
+    def test_a_newer_prs_duplicate_numbered_past_mains_insert_still_counts(self):
+        """`main` inserts lines above the edit after this branch forked, so
+        the newer PR's own fork numbers that line differently; both sides
+        have to be numbered from this branch's fork to meet."""
+        s = self.scenario(numbered(80, 60, "SAME"))
+        self.advance_main(s, {"app.py": "top\n" * 5 + numbered(80)})
+        s.branch_off("newer", {"app.py": "top\n" * 5 + numbered(80, 60, "SAME")})
+        self.assertEqual(self.same(s, "newer"), {"app.py"})
+
+    def squashed_stack(self, theirs):
+        """`feature` is built on `parent`, whose edit `main` then took as a new
+        commit; `other`, cut before that, makes `theirs`."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+        parent = numbered(80, 5, "PARENT")
+        s = Scenario(tmp, {"app.py": numbered(80)},
+                     {"app.py": parent.replace("line 60\n", "OURS\n")},
+                     parent_files={"app.py": parent})
+        s.branch_off("other", {"app.py": theirs})
+        self.advance_main(s, {"app.py": parent})
+        return s
+
+    def test_a_squash_merged_parents_edit_is_not_this_branchs(self):
+        s = self.squashed_stack(numbered(80, 5, "PARENT"))
+        self.assertEqual(self.same(s, "other"), set())
+
+    def test_this_branchs_own_edit_still_counts_past_a_squashed_parent(self):
+        s = self.squashed_stack(numbered(80, 60, "OURS"))
+        self.assertEqual(self.same(s, "other"), {"app.py"})
 
 
 class DenyWording(unittest.TestCase):
