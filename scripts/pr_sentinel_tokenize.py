@@ -25,9 +25,10 @@ Three shell facts do the work here:
   never happened. `strip_heredoc_bodies` consumes each body to its delimiter so
   a classifier only ever sees shell the session actually runs.
 
-* **A reserved word is not a command word.** The groups split only on
-  operators, so `then git push` keeps its `then`. `split_reserved` is the one
-  strip every classifier reads through (Q73).
+* **A reserved word is not a command word, and neither is a wrapper.** The
+  groups split only on operators, so `then git push` keeps its `then` (Q73) and
+  `env git push` its `env` (Q84). `split_command` is the one strip every
+  classifier reads through.
 
 Callers differ on one point, so it is a parameter rather than a fork: what to
 do with a string shlex will not take. The guard returns nothing and defers
@@ -35,6 +36,8 @@ do with a string shlex will not take. The guard returns nothing and defers
 because an apostrophe in a heredoc PR body otherwise cost it the `gh pr create`
 on the line after.
 """
+import os
+import re
 import shlex
 
 # The operator characters that separate simple commands. shlex groups a run of
@@ -146,6 +149,70 @@ def split_reserved(argv):
             while i < len(argv) and argv[i] in ('-p', '--'):
                 i += 1
     return list(argv[:i]), list(argv[i:])
+
+
+_ASSIGNMENT_RE = re.compile(r'\A[A-Za-z_][A-Za-z0-9_]*=')
+
+# Commands that run their arguments as a command (Q84), each with the short
+# options that take a value and the ones after which the wrapper runs nothing a
+# classifier can name: `command -v` only looks the word up, `env -S` hides the
+# command inside one string, and `env -C` moves it somewhere the hook cannot
+# follow. Options from bash 5.3's builtins, and from macOS and GNU `env`.
+WRAPPERS = {
+    'command': ('', 'vV'),
+    'exec': ('a', ''),
+    'nohup': ('', ''),
+    'env': ('uLPU', 'CS'),
+}
+
+
+def strip_wrappers(argv):
+    """`argv` with each leading wrapper and its options removed, so `env FOO=1
+    nohup git push` reads as `FOO=1 git push`. Leading assignments stay in
+    front, `env`'s own among them, for the callers that read them. Comes back
+    with no command word when the wrapper runs nothing a classifier can name."""
+    out, rest, assigns = [], list(argv), True
+    while True:
+        i = 0
+        while i < len(rest) and _ASSIGNMENT_RE.match(rest[i]):
+            i += 1
+        if i and not assigns:
+            return out           # `nohup FOO=1 git` runs a command named FOO=1
+        out, rest = out + rest[:i], rest[i:]
+        word = os.path.basename(rest[0]) if rest else ''
+        if word not in WRAPPERS:
+            return out + rest
+        valued, inert = WRAPPERS[word]
+        i = 1
+        while i < len(rest) and rest[i].startswith('-'):
+            arg = rest[i]
+            i += 1
+            if arg == '--':
+                break
+            if arg == '-' and word != 'env':
+                i -= 1
+                break
+            if arg.startswith('--'):     # GNU env's long forms
+                name = arg[2:].split('=', 1)[0]
+                if name in ('chdir', 'split-string'):
+                    return out
+                if name == 'unset' and '=' not in arg:
+                    i += 1
+                continue
+            for j, c in enumerate(arg[1:], 1):
+                if c in inert:
+                    return out
+                if c in valued:
+                    i += j == len(arg) - 1   # the value is the next word
+                    break
+        rest, assigns = rest[i:], word == 'env'
+
+
+def split_command(argv):
+    """(prefix, rest): `split_reserved`, then `strip_wrappers` over the rest —
+    the command word every classifier should read."""
+    prefix, rest = split_reserved(argv)
+    return prefix, strip_wrappers(rest)
 
 
 def simple_commands(command, lenient=False):
