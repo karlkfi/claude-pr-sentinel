@@ -690,6 +690,15 @@ class PushDirectory(unittest.TestCase):
                     "f() { cd " + self.scratch + "; }; git push origin x"):
             self.assertEqual(hook.detect_action(cmd, self.forge), "git_push", cmd)
 
+    def test_a_cd_behind_env_moves_nothing(self):
+        """`env` and `nohup` run `cd` as a child process, so the shell that
+        pushes stays in the forge (Q84)."""
+        for cmd in ("env cd " + self.scratch + " && git push origin x",
+                    "nohup cd " + self.scratch + "; git push origin x"):
+            self.assertEqual(hook.detect_action(cmd, self.forge), "git_push", cmd)
+        self.assertIsNone(hook.detect_action(
+            "command cd " + self.scratch + " && git push origin x", self.forge))
+
     def test_cd_into_a_scratch_repo_is_silent(self):
         # The observed shape: a forge session building a throwaway repo.
         for cmd in ("cd " + self.scratch + " && git push origin abc:refs/x",

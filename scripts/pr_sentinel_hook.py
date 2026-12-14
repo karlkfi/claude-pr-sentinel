@@ -446,8 +446,8 @@ def detect_action(command, cwd=None):
     action = None
     for group in simple_commands(command):
         # `then git push` is a push and `then cd x` a cd: both readers below
-        # take the command after any reserved words (Q73).
-        prefix, argv = tokenize.split_reserved(group)
+        # take the command after any reserved words (Q73) and wrappers (Q84).
+        prefix, argv = tokenize.split_command(group)
         kind = classify_command(argv, cwd)
         if kind == 'pr_create':
             return 'pr_create'   # strongest signal, short-circuit

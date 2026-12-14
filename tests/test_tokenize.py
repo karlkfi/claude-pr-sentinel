@@ -146,6 +146,32 @@ RESERVED_CORPUS = (
     'if true; then PR_SENTINEL_OVERRIDE=why gh run watch 5; fi',
 )
 
+# Q84: a wrapper running the command after it. `env -i` and `command -p` are
+# left to `WrapperOptions`: each searches a default PATH, so bash would find the
+# real `git` rather than the stub.
+WRAPPER_CORPUS = (
+    'command git push origin feat',
+    'command -v git push origin feat',
+    'command -V git',
+    'env git push origin feat',
+    'env FOO=1 git push origin feat',
+    'env -u FOO git push origin feat',
+    'env -uFOO BAR=1 git push origin feat',
+    'exec git push origin feat',
+    'exec -a x git push origin feat',
+    'nohup git push origin feat',
+    'nohup FOO=1 git push origin feat',
+    # `command` first: it is a builtin, so `nohup command` finds nothing to
+    # exec on Linux.
+    'FOO=1 command env BAR=2 nohup git push origin feat',
+    'if true; then env git push origin feat; fi',
+    'command gh pr checks 1 --watch',
+    'env GH_TOKEN=x gh run watch 5',
+    'nohup gh pr checks 1 --watch',
+    'command gh pr create --fill',
+    'env FOO=1 gh pr create --fill',
+)
+
 # Strings bash runs nothing for — a syntax error, or a quoted word it looks up
 # as a command — that still classify. The lexer has dropped the quotes and
 # never sees the syntax, so these nudge: noise, never a missed push.
@@ -206,7 +232,8 @@ class ReservedWordsAgainstBash(unittest.TestCase):
             return fh.read().splitlines()
 
     def test_the_classifiers_see_what_bash_runs(self):
-        for command in RESERVED_CORPUS + ('git push origin feat',):
+        for command in (RESERVED_CORPUS + WRAPPER_CORPUS
+                        + ('git push origin feat',)):
             ran = self.ran(command)
             pushed = any(r.startswith('git push') for r in ran)
             created = any(r.startswith('gh pr create') for r in ran)
@@ -231,6 +258,34 @@ class ReservedWordsAgainstBash(unittest.TestCase):
             'if true; then PR_SENTINEL_OVERRIDE=why gh run watch 5; fi'), 'why')
 
 
+class WrapperOptions(unittest.TestCase):
+    """What `strip_wrappers` steps over, for the forms bash cannot safely run
+    here (Q84)."""
+
+    def strip(self, command):
+        return tokenize.strip_wrappers(command.split())
+
+    def test_options_are_stepped_over(self):
+        for command in ('env -i git push', 'env - git push', 'command -p git push',
+                        'env -iu X git push', 'env --unset X git push',
+                        'env --unset=X git push', 'exec -cla x git push',
+                        'command -- git push', '/usr/bin/env git push',
+                        'env -a x git push', 'env --argv0 x git push'):
+            self.assertEqual(self.strip(command), ['git', 'push'], command)
+
+    def test_env_assignments_stay_in_front(self):
+        self.assertEqual(self.strip('A=1 env B=2 nohup git push'),
+                         ['A=1', 'B=2', 'git', 'push'])
+
+    def test_a_wrapper_running_nothing_namable_leaves_no_command(self):
+        for command in ('command -v git push', 'command -pV git',
+                        'env -C dir git push', 'env --chdir=dir git push',
+                        'env -S git_push', 'exec', 'env FOO=1',
+                        'env cd x', 'nohup exec git push'):
+            self.assertFalse(
+                [w for w in self.strip(command) if '=' not in w], command)
+
+
 class CallersAgree(unittest.TestCase):
     """Q31: `simple_commands` lived in both modules and the newline fix reached
     one three PRs before the other, so the guard's denies and the nudge
@@ -250,7 +305,7 @@ class CallersAgree(unittest.TestCase):
         'while true; do gh pr checks; sleep 5; done',
         'gh pr create -t "a\nb"',
         'echo "git push origin main" > note.txt',
-    ) + RESERVED_CORPUS
+    ) + RESERVED_CORPUS + WRAPPER_CORPUS
 
     def test_the_two_entry_points_tokenize_alike(self):
         for command in self.CORPUS:
