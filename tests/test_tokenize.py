@@ -186,7 +186,16 @@ FUNCTION_CORPUS = (
     'f() ( git push origin feat ); f',
     'g() { f; }; f() { git push origin feat; }; g',
     'g() { f; }; f() { git push origin feat; }',
-    'f() { git push origin feat; }; echo f',
+    'f() { gh pr checks 1 --watch; }; eval f',
+    'f() { gh pr checks 1 --watch; }; eval "f"',
+    'f() { gh pr checks 1 --watch; }; trap f EXIT',
+    'f() { gh pr checks 1 --watch; }; echo "$(f)"',
+    'f() { gh pr checks 1 --watch; }; echo `f`',
+    'f() { gh pr checks 1 --watch; }; g=f; $g',
+    'f() { gh pr create --fill; }; eval f',
+    'f() { git push origin feat; }; eval f',
+    'f() { git push origin feat; }; trap f EXIT',
+    'f() { git push origin feat; }; fx',
     'f() { { git push origin feat; }; }',
     'f() { { git push origin feat; }; }; f',
     'if true; then f() { git push origin feat; }; f; fi',
@@ -202,6 +211,9 @@ RESERVED_NOISE = (
     'then git push origin feat',
     # `command` skips functions, so this looks `f` up on PATH.
     'f() { git push origin feat; }; command f',
+    # Any mention of the name keeps the body, since a call need not be in
+    # command position (review-g on #229).
+    'f() { git push origin feat; }; echo f',
 )
 
 _STUB = '#!/bin/sh\necho "$(basename "$0") $*" >> "$STUB_LOG"\nexit 1\n'
