@@ -347,6 +347,15 @@ class OverrideAdvice(unittest.TestCase):
             self.assertFalse(self.parses(command), command)
             self.assertEqual(guard.inline_override(command), "", command)
 
+    def test_a_prefix_in_the_loop_condition_counts(self):
+        """The advice's second form, for a loop whose body has no gh."""
+        command = ('while ! PR_SENTINEL_OVERRIDE=why gh pr checks 9; '
+                   'do sleep 30; done')
+        self.assertIn("while ! PR_SENTINEL_OVERRIDE=",
+                      guard.build_reason("sleep_loop"))
+        self.assertTrue(self.parses(command))
+        self.assertEqual(guard.inline_override(command), "why")
+
     def test_a_statement_before_the_loop_still_counts(self):
         """bash runs it, and it states the reason; the advice does not name it."""
         command = ('PR_SENTINEL_OVERRIDE=why; while :; do gh pr checks 9; '
