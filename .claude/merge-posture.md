@@ -3,7 +3,7 @@ reaches: users
 gate: merge
 reviewers: solo
 merge: agent
-human-review: breaking, feature, interface, security, performance, architecture, scope, gate-weakening, dependencies, scripts/**, hooks/**, commands/**, .claude-plugin/**, README.md, PRIVACY.md, docs/DESIGN.md, docs/ROADMAP.md, LICENSE, Makefile, .githooks/**, .mdreflow.yaml
+human-review: breaking, feature, interface, security, performance, architecture, scope, gate-weakening, dependencies, scripts/**, hooks/**, commands/**, .claude-plugin/**, README.md, PRIVACY.md, docs/DESIGN.md, docs/ROADMAP.md, LICENSE, Makefile, .githooks/**, .mdreflow.yaml, skills/**, SKILL.md, agents/**, bin/**, monitors/**, output-styles/**, workflows/**, themes/**, .mcp.json, .lsp.json
 ---
 
 # Merge posture
@@ -32,6 +32,7 @@ Its hook floor reads `.claude/settings.json`, and this plugin registers its hook
 - **Everything that runs in a user's session.** `scripts/**` is the watcher, the hook dispatcher and its handlers, the friction report and the migration helper; `hooks/**` registers them; `commands/**` holds the slash commands users invoke.
   This plugin is a guard, so nearly any change here moves a verdict a user relies on, and the `security` class alone would leave that call to the agent's judgement.
 - **What ships and how it is labelled.** `.claude-plugin/**` holds the manifest and the marketplace entry.
+  Claude Code also loads plugin components found at the repository root with no manifest entry, so a PR adding `skills/**`, a root `SKILL.md`, `agents/**`, `bin/**` (put on the user's PATH), `monitors/**`, `output-styles/**`, `workflows/**`, `themes/**`, `.mcp.json` or `.lsp.json` ships new behaviour to every fresh install; none exists today.
 - **The security promises.** `PRIVACY.md` names every read the plugin takes, and `README.md` and `docs/DESIGN.md` state what it will never do.
   `docs/ROADMAP.md` states what it is for.
 - **What green means.** `Makefile`, `.githooks/**` and `.mdreflow.yaml` decide which gates run and what the backlog lint and the Markdown reflow accept.
