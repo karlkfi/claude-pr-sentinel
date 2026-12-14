@@ -684,8 +684,10 @@ def build_reason(shape):
         f'If you genuinely need this one command, re-run it with an inline '
         f'PR_SENTINEL_OVERRIDE=<reason> prefix on the gh command itself: '
         f'{example}. Inside a loop or an `if`, the prefix goes on the gh '
-        f'command in the body, never in front of `while`, `until` or `if`, '
-        f'where bash rejects the line as a syntax error.'
+        f'command wherever it sits, in the body or the condition (`while ! '
+        f'PR_SENTINEL_OVERRIDE=… gh pr checks <PR>; do …`), never in front '
+        f'of `while`, `until` or `if`, where bash rejects the line as a '
+        f'syntax error.'
     )
 
 
