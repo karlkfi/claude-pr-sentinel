@@ -729,6 +729,52 @@ class PushDirectory(unittest.TestCase):
                     "f() { cd " + self.forge + "; }; git push origin x"):
             self.assertIsNone(hook.detect_action(cmd, self.scratch), cmd)
 
+    def test_a_cd_behind_and_or_may_not_have_run(self):
+        """In each, bash 5.3.15 runs the push without having run the `cd`
+        (Q83), so the push's directory is unknown, which nudges."""
+        s = self.scratch
+        for cmd in ("false && cd " + s + "; git push origin x",
+                    "true || cd " + s + "; git push origin x",
+                    "false && cd " + s + " || git push origin x",
+                    "true || cd " + s + " && git push origin x",
+                    "false && cd " + s + " 2>/dev/null\ngit push origin x"):
+            self.assertEqual(hook.detect_action(cmd, self.forge), "git_push",
+                             cmd)
+
+    def test_a_cd_joined_to_the_push_by_and_ran(self):
+        """The push runs only if every `&&` before it passed, the `cd` among
+        them, so the push is read in the `cd`'s directory."""
+        s = self.scratch
+        for cmd in ("true && cd " + s + " && git push origin x",
+                    "true && cd " + s + " 2>/dev/null && git push origin x",
+                    "true &&\ncd " + s + " &&\ngit push origin x",
+                    "true && cd " + s + " && \ngit push origin x",
+                    "git fetch && cd " + s + " && git add . && git push origin x"):
+            self.assertIsNone(hook.detect_action(cmd, self.forge), cmd)
+
+    def test_a_cd_behind_and_or_reads_through_a_wrapper(self):
+        """`command cd` moves the shell and `env cd` does not (Q84), under the
+        same `&&` rule as a bare `cd` (Q83)."""
+        s = self.scratch
+        for cmd in ("true && command cd " + s + " && git push origin x",
+                    "true && cd " + s + " && env git push origin x"):
+            self.assertIsNone(hook.detect_action(cmd, self.forge), cmd)
+        for cmd in ("false && command cd " + s + "; git push origin x",
+                    "true && env cd " + s + " && git push origin x",
+                    "false && cd " + s + "; nohup git push origin x"):
+            self.assertEqual(hook.detect_action(cmd, self.forge), "git_push",
+                             cmd)
+
+    def test_a_removed_function_body_ends_its_command(self):
+        """The definition is a command of its own, so the newline after it ends
+        the list and a push on the next line runs without the `cd`."""
+        s, f = self.scratch, " && function f { :; }"
+        self.assertEqual(hook.detect_action(
+            "false && cd " + s + f + "\ngit push origin x", self.forge),
+            "git_push")
+        self.assertIsNone(hook.detect_action(
+            "true && cd " + s + f + " && git push origin x", self.forge))
+
     def test_cd_into_a_scratch_repo_is_silent(self):
         # The observed shape: a forge session building a throwaway repo.
         for cmd in ("cd " + self.scratch + " && git push origin abc:refs/x",
