@@ -765,15 +765,17 @@ class PushDirectory(unittest.TestCase):
             self.assertEqual(hook.detect_action(cmd, self.forge), "git_push",
                              cmd)
 
-    def test_a_removed_function_body_ends_its_command(self):
-        """The definition is a command of its own, so the newline after it ends
-        the list and a push on the next line runs without the `cd`."""
-        s, f = self.scratch, " && function f { :; }"
-        self.assertEqual(hook.detect_action(
-            "false && cd " + s + f + "\ngit push origin x", self.forge),
-            "git_push")
+    def test_a_removed_function_body_keeps_its_place_in_the_list(self):
+        """A definition is a command of its own: a newline after it ends the
+        list, and an `&&` after it joins the push to it, not to the `cd`."""
+        s, f = self.scratch, "function f { :; }"
+        for cmd in ("false && cd " + s + " && " + f + "\ngit push origin x",
+                    "false && cd " + s + "; " + f + " && git push origin x"):
+            self.assertEqual(hook.detect_action(cmd, self.forge), "git_push",
+                             cmd)
         self.assertIsNone(hook.detect_action(
-            "true && cd " + s + f + " && git push origin x", self.forge))
+            "true && cd " + s + " && " + f + " && git push origin x",
+            self.forge))
 
     def test_cd_into_a_scratch_repo_is_silent(self):
         # The observed shape: a forge session building a throwaway repo.

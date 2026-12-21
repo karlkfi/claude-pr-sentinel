@@ -320,8 +320,8 @@ def strip_uncalled_functions(tokens):
         out, last = [], 0
         for name, start, end in spans:
             if name not in keep:
-                # `;`, since a newline after `&&` would continue the list.
-                out += tokens[last:start] + [';']
+                # `:` keeps the joins on both sides of the definition.
+                out += tokens[last:start] + [':']
                 last = end
         return out + tokens[last:]
 
