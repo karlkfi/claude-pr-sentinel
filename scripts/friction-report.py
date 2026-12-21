@@ -98,6 +98,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 
 # The guard's own branch predicates, so the override split below is decided by
@@ -521,13 +522,23 @@ def redact_env(command):
 def inline_override(command):
     """Whether `command` carries an inline `PR_SENTINEL_OVERRIDE=<reason>`
     prefix — the only form of the escape hatch a session can reach from inside
-    a Bash call, and so the only one that leaves a trace."""
+    a Bash call, and so the only one that leaves a trace. Read as the guard
+    reads it: past reserved words, so the advised `while …; do
+    PR_SENTINEL_OVERRIDE=why gh …` counts, and not in front of `while`, which
+    bash rejects and the guard denies (Q85)."""
     for part in _OPERATORS.split(strip_heredocs(command)):
-        for token in part.split():
-            if _OVERRIDE_ASSIGNMENT.match(token):
-                return True
-            if not _ASSIGNMENT.match(token):
-                break
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            words = part.split()
+        words = guard.tokenize.split_reserved(words)[1]
+        i = 0
+        while i < len(words) and _ASSIGNMENT.match(words[i]):
+            i += 1
+        if i < len(words) and words[i] in guard.COMPOUND_OPENERS:
+            continue
+        if any(_OVERRIDE_ASSIGNMENT.match(word) for word in words[:i]):
+            return True
     return False
 
 

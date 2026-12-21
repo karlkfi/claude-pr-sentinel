@@ -104,7 +104,7 @@ Unlike the advisory nudge, a deny is *enforced* — the command never runs.
 | a bare `sleep N` (no loop) · unrecognised shape | allow (fail-open — never deny when unsure) |
 
 The deny is a hard **deny**, not an `ask` — even in `bypassPermissions` mode — so a headless run self-corrects instead of stalling on an unanswerable prompt.
-Prefix the command with `PR_SENTINEL_OVERRIDE=<reason>` to allow one legitimate poll (see [Configuration](#configuration)).
+Prefix the `gh` command with `PR_SENTINEL_OVERRIDE=<reason>` to allow one legitimate poll — inside a loop, never in front of `while` (see [Configuration](#configuration)).
 
 It reaches only as far as the harm it names — blocking the session and burning idle tokens.
 A call submitted with `run_in_background` does neither, so it is never denied, and neither is a `Monitor` script.
@@ -472,6 +472,9 @@ It is read from two places:
 - **inline on the command** — `PR_SENTINEL_OVERRIDE="watcher can't reach this run" gh run watch 123`.
   The prefix may sit on any link of a chain (`mkdir -p out && PR_SENTINEL_OVERRIDE=… gh run watch 123 > out/log`), and redirects, pipes, and other env assignments around it don't hide it.
   Only a real leading assignment counts — the name inside an argument (`echo PR_SENTINEL_OVERRIDE=x && gh run watch 123`) does not.
+  In a loop or an `if`, put it on the `gh` command wherever that sits, in the body (`while …; do PR_SENTINEL_OVERRIDE=… gh pr checks 123; sleep 30; done`) or the condition (`while ! PR_SENTINEL_OVERRIDE=… gh pr checks 123; do sleep 30; done`).
+  In front of `while`, `until`, `if`, `for`, `case` or `{` bash rejects the line as a syntax error, so the guard does not read a prefix there and the deny stands.
+  A separate statement before the loop (`PR_SENTINEL_OVERRIDE=…; while …`) is read too.
 - **in the session environment** — a `settings.json` `env` entry or your shell profile, for a whole session rather than one command.
 
 The inline form is the one the deny message names, because it's the only one a session can reach from inside a Bash call: a hook reads the environment Claude Code launched it with, which an `export` in some earlier Bash call never touched.
