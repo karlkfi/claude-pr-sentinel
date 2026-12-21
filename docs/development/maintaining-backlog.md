@@ -46,8 +46,8 @@ git ls-remote origin 'refs/queue-ids/*'
 A completed item's file is deleted, so the store cannot say whether `Q11` was ever used.
 Only the claim can, which is why the namespace is never pruned.
 
-The floor the allocator computes is a high-water mark — it walks up from the highest ID it can see and never offers a lower one — so the ID that comes back is one spent *above* that floor.
-Q17 did: it was filed into the old `docs/STATUS.md` table and never existed as a file under `docs/queue/`, and `highest_local` reads the table only when passed `--table`.
+The floor the allocator computes is the higher of the highest ID in this repo's history and the highest ID claimed on the remote, and the ID that comes back is above it.
+A session that claims an ID and dies before filing it leaves a number only its claim records: neither the store's history nor the old `docs/STATUS.md` table's holds it.
 With every spent ID claimed, the ascending walk skips them whatever the floor computes, so the claims rather than the floor are what keep an ID from being handed out twice.
 
 The namespace was seeded from the live store, which left the eight IDs spent by already-completed items unclaimed; they were backfilled on 2026-08-19.

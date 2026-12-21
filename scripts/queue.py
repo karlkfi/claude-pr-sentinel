@@ -35,7 +35,7 @@ ID_RE = re.compile(r"^Q\d+$")
 
 # A reference is a link at an item's file, not a bare id in prose. The two are
 # different claims: a link becomes a live href in a rendered index and dangles
-# once the item ships, while "the Q2 audit" is a sentence about history that
+# once the item ships, while "the QN audit" is a sentence about history that
 # stays true forever. Matching both made the store noisier with every item it
 # cleared, which is backwards for a store that is supposed to drain.
 ITEM_LINK_RE = re.compile(r"\[[^\]]*\]\((?:\./)?(Q\d+)\.md(?:#[^)]*)?\)")
@@ -47,7 +47,7 @@ ITEM_LINK_RE = re.compile(r"\[[^\]]*\]\((?:\./)?(Q\d+)\.md(?:#[^)]*)?\)")
 # link pattern to match it instead would leave the rendered page broken and
 # call the store clean.
 WIKI_LINK_RE = re.compile(r"\[\[(Q\d+)\]\]")
-# What a blocked row waits on is what it opens with — `Blocked by [Q3](Q3.md)`,
+# What a blocked row waits on is what it opens with — `Blocked by [QN](QN.md)`,
 # or the same sentence in prose where the blocker is not an item. Anchored on
 # purpose: an id quoted anywhere in the note is an example, and a check an
 # unrelated example satisfies cannot fail when it should. `[\s*]` rather than
@@ -118,24 +118,24 @@ EXHIBIT_PREFIX = "exhibit:"
 # neither base below — the note then names a path nobody wrote.
 #
 # The second arm is the same citation with no line number — `path:fragment`.
-# A number is the better address wherever it can be kept current, and this
-# pattern used to see nothing else: de-numbering a citation moved it from
-# checked to unseen, and no reading of the store could tell that from a row
+# A number is the better address wherever it can be kept current, but a
+# pattern seeing nothing else has a hole: de-numbering a citation moves it from
+# checked to unseen, and no reading of the store can tell that from a row
 # that never cited anything. The fragment alone is still decidable — the file
 # either carries the text or it does not — so the form is recognised rather
 # than left to degrade. What it cannot say is drift, there being no number to
 # drift from, which is why the window below does not reach it.
 #
 # It is the one arm that requires a code span, because it has no digits to
-# make it distinctive. `notes` is every line of the body joined into one
-# string, so `[^`\n]*` stops at a backtick and nothing else, and an ordinary
+# make it distinctive. `cited` is every unfenced line of the body joined into
+# one string, so `[^`\n]*` stops at a backtick and nothing else, and an ordinary
 # sentence naming a file and running on to the next code span matches it
 # exactly. The opening backtick has to sit immediately before the path, or
 # immediately before an `exhibit:` on it; each lookbehind is fixed-width on its
 # own, which is what lets the two be written as an alternation that compiles.
 #
 # The path takes any extension or none, so the pattern alone over-matches —
-# `Q92:1` and `localhost:8080` fit it — and `split_citations` decides what is a
+# `QN:1` and `localhost:8080` fit it — and `split_citations` decides what is a
 # citation. A source extension is distinctive enough to count unresolved, which
 # is what lets a pointer whose file was renamed be reported rather than lost.
 # Anything else counts only where it names a file in the tree: `Makefile:85`,
@@ -143,13 +143,25 @@ EXHIBIT_PREFIX = "exhibit:"
 # list, and widening the list would only have moved the next one outside it.
 # The cost is that an extensionless pointer whose file goes away stops being a
 # citation instead of being reported.
+#
+# The numberless arm's fragment opens on a non-space. Tool output quoted in a
+# span — `run.sh: wait -n returned 143` — is a path, a colon and a message, and
+# `grep -n` prints no space after the colon, so nothing copied from it opens on
+# one. The numbered arm keeps its leading whitespace, which `carries` reads as
+# indentation.
 _CITED_PATH = r"[\w./-]+"
 _CITED_EXT = re.compile(r"\.(?:go|py|sh|md|ya?ml|json|ts|js|rs|java)$")
 _CITED_FRAGMENT = r"[ \t]*\S[^`\n]*"
+_NUMBERLESS_FRAGMENT = r"\S[^`\n]*"
+# `path.py:N` written in prose to mean "a path, a colon, a line number" is the
+# numberless arm's shape with a fragment of one capital letter. A real fragment
+# that short pins nothing either, so it is dropped as a placeholder rather than
+# reported as a citation whose text the file no longer carries.
+_PLACEHOLDER_FRAGMENT = re.compile(r"[A-Z]\Z")
 CITATION_RE = re.compile(
     rf"(?<![\w./-])({_CITED_PATH}):(\d+)(?::({_CITED_FRAGMENT})(?=`))?"
     rf"|(?:(?<=`)|(?<=`{EXHIBIT_PREFIX}))({_CITED_PATH}):"
-    rf"({_CITED_FRAGMENT})(?=`)")
+    rf"({_NUMBERLESS_FRAGMENT})(?=`)")
 
 
 def cited_file(store, path):
@@ -203,7 +215,10 @@ def split_citations(notes, store):
     checked, marked = [], []
     pos = 0
     while m := CITATION_RE.search(notes, pos):
-        path = citation_fields(m)[0]
+        path, line, fragment = citation_fields(m)
+        if line is None and _PLACEHOLDER_FRAGMENT.match(fragment):
+            pos = m.end()
+            continue
         if not (_CITED_EXT.search(path) or cited_file(store, path)):
             pos = m.start() + 1
             continue
@@ -461,7 +476,7 @@ def rank_series(count):
 
 class Item:
     __slots__ = ("id", "rank", "labels", "status", "size", "target",
-                 "title", "notes", "prose", "path")
+                 "title", "notes", "prose", "cited", "path")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -523,8 +538,27 @@ def _parse_frontmatter(text, path):
     return data, body, problems
 
 
+# A fence opens on three or more backticks or tildes and closes on a run of the
+# same character at least as long, with nothing after it — so a ```` block can
+# quote a ``` one. A backtick run whose rest holds a backtick is inline code.
+_FENCE_RE = re.compile(r"(`{3,}|~{3,})(.*)")
+
+
+def _fence_after(line, fence):
+    """The fence open after `line`, given the one open before it, or None."""
+    m = _FENCE_RE.match(line.lstrip())
+    if not m:
+        return fence
+    run, rest = m.groups()
+    if fence is None:
+        return None if run[0] == "`" and "`" in rest else run
+    if run[0] == fence[0] and len(run) >= len(fence) and not rest.strip():
+        return None
+    return fence
+
+
 def _body_fields(body):
-    """(title, notes, prose) from an item body.
+    """(title, notes, prose, cited) from an item body.
 
     Factored out of `read_item` because a row is also read from a git blob,
     and a second walk written there would be a second answer to what `notes`
@@ -543,20 +577,25 @@ def _body_fields(body):
     # Fenced blocks go the same way, and are tracked rather than matched
     # because the delimiters still have to reach `notes`, which is what
     # write_item rebuilds a body from.
-    title, notes, prose = "", "", ""
-    fenced = False
+    #
+    # `cited` is `notes` without the fenced blocks, and is what citations are
+    # read from: a fence quotes output, and `Makefile:100: target] Error 1`
+    # logged by make is not a pointer anybody wrote.
+    title, notes, prose, cited = "", "", "", ""
+    fence = None
     for line in body.split("\n"):
         if line.startswith("# ") and not title:
             title = line[2:].strip()
         elif title and line.strip():
             notes += (" " if notes else "") + line.strip()
-            if line.lstrip().startswith("```"):
-                fenced = not fenced
-            elif not fenced:
+            after = _fence_after(line, fence)
+            if fence is None and after is None:
+                cited += (" " if cited else "") + line.strip()
                 bare = CODE_SPAN_RE.sub("", line).strip()
                 if bare:
                     prose += (" " if prose else "") + bare
-    return title, notes.strip(), prose.strip()
+            fence = after
+    return title, notes.strip(), prose.strip(), cited.strip()
 
 
 def read_item(path):
@@ -564,15 +603,44 @@ def read_item(path):
     data, body, problems = _parse_frontmatter(text, path.name)
     if data is None:
         return None, problems
-    title, notes, prose = _body_fields(body)
+    title, notes, prose, cited = _body_fields(body)
     labels = data.get("labels") or []
     if isinstance(labels, str):
         labels = [labels]
     item = Item(id=data.get("id"), rank=data.get("rank"), labels=labels,
                 status=data.get("status"), size=data.get("size"),
                 target=data.get("target") or None, title=title,
-                notes=notes, prose=prose, path=path)
+                notes=notes, prose=prose, cited=cited, path=path)
     return item, problems
+
+
+def repoint(path, moves):
+    """Rewrite drifted citations in an item file; returns the old texts replaced.
+
+    Only where `lint` read them: outside fences, and never behind the exhibit
+    prefix, which marks a stale pointer the row keeps on purpose. A citation
+    that `cited` joined across a line break is not found here, so it keeps its
+    note rather than being half-rewritten.
+    """
+    text = path.read_text(encoding="utf-8")
+    start = text.find("\n---\n", 3) + 5
+    lines = text[start:].split("\n")
+    pats = [(old, new, re.compile(
+        rf"(?<![\w./-])(?<!{re.escape(EXHIBIT_PREFIX)}){re.escape(old)}(?=`)"))
+        for old, new, _ in moves]
+    applied, fence = set(), None
+    for n, line in enumerate(lines):
+        after = _fence_after(line, fence)
+        if fence is None and after is None:
+            for old, new, pat in pats:
+                line, hit = pat.subn(lambda _, new=new: new, line)
+                if hit:
+                    applied.add(old)
+            lines[n] = line
+        fence = after
+    if applied:
+        path.write_text(text[:start] + "\n".join(lines), encoding="utf-8")
+    return applied
 
 
 def store_dir(root=None):
@@ -820,10 +888,8 @@ def cmd_lint(args):
                  f"revive it")
         # The same shape one label over, and for the same reason: a marked row
         # that names no route to its answer is free to write and free to leave,
-        # which is how the class stops draining. Measured over this store's
-        # history before the rule existed: 37 items carried the label and one
-        # had it taken off. A note rather than an error, because whether the
-        # named route is a real one is a reader's call.
+        # which is how the class stops draining. A note rather than an error,
+        # because whether the named route is a real one is a reader's call.
         if OPEN_QUESTION in i.labels and not ROUTE_RE.search(i.notes or ""):
             note("question-route",
                  f"{where} carries {OPEN_QUESTION} but names no route; say "
@@ -862,8 +928,7 @@ def cmd_lint(args):
         # each says so. All of them warn rather than fail: a bare filename is
         # genuinely ambiguous about which directory it was written against, and
         # a fragment is the row author's judgement about what was distinctive.
-        notes = i.notes or ""
-        checked, marked = split_citations(notes, store)
+        checked, marked = split_citations(i.cited or "", store)
         # Marked as an exhibit, so every check below would report a defect the
         # row is deliberately showing — and hand over the repair.
         for m in marked:
@@ -875,12 +940,14 @@ def cmd_lint(args):
         # pointers all became exhibits has lost its coverage as completely as
         # one whose pointers were deleted.
         covered[where] = len(checked)
+        moved = []
         for m in checked:
             path, line, fragment = citation_fields(m)
+            cited = ":".join(str(x) for x in (path, line, fragment) if x is not None)
             target = cited_file(store, path)
             if target is None:
                 note("stale-citation",
-                     f"{where} cites {path}:{line}, which does not resolve from "
+                     f"{where} cites {cited}, which does not resolve from "
                      f"{store.parent}; re-point or drop it")
                 continue
             # splitlines rather than split("\n"): the trailing newline every
@@ -894,7 +961,6 @@ def cmd_lint(args):
                 continue
             if fragment is None:
                 continue
-            cited = f"{path}:{line}:{fragment}" if line is not None else f"{path}:{fragment}"
             hits = [n for n, text in enumerate(body, 1) if carries(text, fragment)]
             if not hits:
                 note("stale-citation",
@@ -924,10 +990,17 @@ def cmd_lint(args):
             if line is None or abs(hits[0] - line) <= window:
                 continue
             # The note carries the new number, so a drifted citation is a copy
-            # rather than a re-derivation.
-            note("stale-citation",
-                 f"{where} cites {cited}, which is now at line {hits[0]}; "
-                 f"re-point it")
+            # rather than a re-derivation — and `--fix` makes the copy.
+            moved.append((m.group(0), f"{path}:{hits[0]}:{fragment}",
+                          f"{where} cites {cited}, which is now at line "
+                          f"{hits[0]}; re-point it"))
+        applied = repoint(i.path, moved) if args.fix and moved else set()
+        for old, new, msg in moved:
+            if old in applied:
+                print(f"queue: fixed: {where} cites {new}, was {old}",
+                      file=sys.stderr)
+            else:
+                note("stale-citation", msg)
     # An empty store is legal — every item may have shipped — so this is a note
     # rather than a failure. It is worth saying because the usual cause is a
     # --store pointed somewhere with no items in it, a table directory being the
@@ -1098,7 +1171,7 @@ ANY_ID_RE = re.compile(r"\bQ\d+\b")
 # `merge QN into QM`, the one form `Commit discipline` gives for a dedup. It is
 # matched as a phrase and ahead of the table, because the bare verb collides
 # with the commonest technical noun in these repositories and the phrase does
-# not — `close Q914 — the merge test now reports …` would otherwise turn on
+# not — `close QN — the merge test now reports …` would otherwise turn on
 # which of the two words came first in the line.
 MERGE_INTO_RE = re.compile(r"\bmerges?\s+Q\d+\s+into\b", re.I)
 
@@ -1108,9 +1181,9 @@ def _closure_verb(item, message):
 
     Declines rather than guesses. A row commit naming *other* ids and not this
     one is a sibling's, so its verb is not evidence about this row — a groom
-    saying `escalate Q549, retire two soaked flake rows` must not retire the
+    saying `escalate QN, retire two soaked flake rows` must not retire the
     two rows it happens to delete. The unnamed fallback is the single-row case,
-    where `docs(queue): complete Q1` names the row in the diff and not in the
+    where `docs(queue): complete QN` names the row in the diff and not in the
     subject.
     """
     rows = [line for line in message.split("\n") if ROW_COMMIT_RE.search(line)]
@@ -1404,6 +1477,8 @@ def _label_flow(root, rel, sha):
 #      network round trip behind every one of those calls.
 
 REF_NS = "refs/queue-ids"
+# Read from the repo root, deleted or not: a migrated store's earlier ids live here.
+TABLE_REL = "docs/STATUS.md"
 
 # git gets a deadline because the failure here is a hang rather than an error:
 # an ssh remote that is not there sits in connect() for minutes, and an https
@@ -1444,7 +1519,7 @@ def _indexed_names(store):
         return None, f"git could not read {store}"
     # Top level only, matching the glob every other read of this store uses:
     # `Path.match` anchors from the right, so an unfiltered `Q*.md` would take
-    # a nested `sub/Q1.md` that `load` never sees.
+    # a nested `sub/QN.md` that `load` never sees.
     names = {name for name in out.split("\0")
              if name and "/" not in name and Path(name).match("Q*.md")}
     if not names:
@@ -1509,7 +1584,35 @@ def _shipped_ids(rev, rel, root):
             # deletion commits is reported at the one a reader saw last.
             if ID_RE.match(stem):
                 found.setdefault(stem, head.strip())
+    for item_id, head in _table_removed_ids(rev, root).items():
+        found.setdefault(item_id, head)
     return found, None
+
+
+def _table_ids_at(rev, root):
+    """The ids holding a row in the legacy table at rev; none if it has no table."""
+    out, _ = _git_read(["show", f"{rev}:{TABLE_REL}"], root)
+    return {i for i in map(_row_id, out.split("\n")) if i}
+
+
+def _table_removed_ids(rev, root):
+    """{id: "<sha> <subject>"} for rows rev's table history removed.
+
+    A table row left no item file for `_shipped_ids` to see deleted. A reworded
+    row or one the migration carried into a file reads here as removed too, and
+    `cmd_claims` never asks about either, because rows in the table or the store
+    at the base are not added ids.
+    """
+    out, _ = _git_read(["log", "-p", "--follow", f"--format={LOG_FORMAT}", rev,
+                        "--", TABLE_REL], root)
+    found = {}
+    for chunk in out.split(LOG_MARK)[1:]:
+        head, _, patch = chunk.partition("\n")
+        for line in patch.split("\n"):
+            item_id = _row_id(line[1:]) if line.startswith("-|") else None
+            if item_id:
+                found.setdefault(item_id, head.strip())
+    return found
 
 
 def _coverage_at(store, base_ref):
@@ -1564,7 +1667,7 @@ def _coverage_at(store, base_ref):
         data, body, _ = _parse_frontmatter(text, Path(name).name)
         if data is None:
             continue
-        counts[Path(name).name] = len(split_citations(_body_fields(body)[1], store)[0])
+        counts[Path(name).name] = len(split_citations(_body_fields(body)[3], store)[0])
     return counts, base, None
 
 
@@ -1625,6 +1728,9 @@ def cmd_claims(args):
     before = _ids_at(base, rel, root)
     if before is None:
         return disclose(f"cannot read {rel} at {base[:12]}")
+    # A row in the table at the base is an id this branch moved, not one it
+    # filed, and a migration moves every open row at once with no claim on any.
+    before |= _table_ids_at(base, root)
     # The working tree rather than HEAD: the gate runs over a row that has been
     # written and not yet committed, which is when a hand-picked ID is cheapest
     # to fix — and it is the same reason the Makefile's file lists carry
@@ -1730,6 +1836,17 @@ def _row_cells(line):
     return out
 
 
+def _row_id(line):
+    """The id a table row carries in its first column, or None for any other line."""
+    if not line.startswith("|"):
+        return None
+    cells = _row_cells(line)
+    if len(cells) < 4:
+        return None
+    raw_id = re.sub(r"<[^>]*>", "", cells[1]).strip()
+    return raw_id if ID_RE.match(raw_id) else None
+
+
 def rebase_link(target):
     """Rewrite a link written relative to `docs/` for a file in `docs/queue/`.
 
@@ -1781,14 +1898,10 @@ def cmd_migrate(args):
             head = line[3:].strip().lower()
             section = head if head in ("queue", "deferred") else None
             continue
-        if not section or not line.startswith("|"):
+        raw_id = _row_id(line) if section else None
+        if not raw_id:
             continue
         cells = _row_cells(line)
-        if len(cells) < 4:
-            continue
-        raw_id = re.sub(r"<[^>]*>", "", cells[1]).strip()
-        if not ID_RE.match(raw_id):
-            continue
         # The status test below asks only whether the cell holds 🚫, so the
         # pre-counter format's ✅/▶/💤 all fall through to `ready` and put
         # shipped work back in the backlog. Unambiguous, too: the Deferred
@@ -1911,6 +2024,11 @@ def main(argv=None):
                          "line itself. --strict promotes a note's severity and "
                          "never this window, so a gate wanting an exact check "
                          "asks for both.")
+    li.add_argument("--fix", action="store_true",
+                    help="re-point a stale-citation whose fragment now sits "
+                         "on exactly one other line, rewriting the item file "
+                         "in place. An ambiguous or vanished fragment keeps "
+                         "its note, since only a reader can repair those.")
     li.add_argument("--show-exhibits", action="store_true",
                     help="list the citations held back by the "
                          f"`{EXHIBIT_PREFIX}` prefix, with the row carrying "
@@ -1987,7 +2105,12 @@ def main(argv=None):
 
     args = p.parse_args(argv)
     try:
-        return args.fn(args)
+        rc = args.fn(args)
+        # Output smaller than stdout's buffer is never written until this
+        # flush, so without it a closed pipe raises at interpreter exit,
+        # outside the handler below.
+        sys.stdout.flush()
+        return rc
     except ValueError as e:
         # The rank algebra refuses a malformed key by raising, and `rank` is the
         # subcommand run by hand: a typo'd neighbour is an argument error, not a
