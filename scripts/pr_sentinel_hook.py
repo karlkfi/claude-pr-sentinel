@@ -452,10 +452,15 @@ def detect_action(command, cwd=None):
     """The most relevant action across all simple commands in the string, each
     classified in the directory the `cd`s before it leave the shell in (Q51).
     A `cd` in a branch or loop body may not have run, so it leaves the
-    directory unknown, which nudges (Q73)."""
+    directory unknown, which nudges (Q73). So does one behind `&&` or `||`,
+    unless only `&&` joins it to the command: `a && cd x && git push` pushes
+    only if the `cd` ran (Q83)."""
     scoped = _may_scope_a_cd(command)
     action = None
-    for group in simple_commands(command):
+    held = None   # the join of a `cd` known to have run only while `&&` follows
+    for join, group in tokenize.joined_commands(command, lenient=True):
+        if held and not held == join == '&&':
+            cwd, held = UNKNOWN_DIR, None
         # `then git push` is a push and `then cd x` a cd: both readers below
         # take the command after any reserved words (Q73) and wrappers (Q84).
         prefix, argv = tokenize.split_command(group)
@@ -466,6 +471,8 @@ def detect_action(command, cwd=None):
             action = 'git_push'
         moved = _after_cd(argv, cwd)
         unsure = scoped or not tokenize.UNSURE_PREFIX.isdisjoint(prefix)
+        if moved is not cwd and join and not unsure:
+            held = join
         cwd = UNKNOWN_DIR if unsure and moved is not cwd else moved
     return action
 
