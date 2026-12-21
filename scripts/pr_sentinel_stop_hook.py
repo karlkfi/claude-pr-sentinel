@@ -86,13 +86,21 @@ is safe under that approximation: it fires at most once per stop-chain
 launch the watcher, which then authoritatively determines check state (and exits
 `ready` at once if the PR is already green). A watcher wake-up starts a NEW
 stop-chain, so a genuinely-stuck PR could re-block on each relaunch; to avoid
-that livelock we DAMPEN — once two separate watcher runs have reported the
-identical terminal event (same event, same head SHA, same failed checks), the
-session has pushed nothing and the stop is allowed with a non-blocking warning
-instead. Every dampenable event asks the session to push, so an unmoved head SHA
-is proof no push happened; for the heal events (`conflict`, `behind`) the usual
-reason is that the heal is already committed locally and waiting on the
-project's gate, which is exactly when a relaunch has no move available (#50).
+that livelock we DAMPEN, and the stop is allowed with a non-blocking warning
+instead. A `check_failure` dampens once two separate watcher runs have reported
+it at the same head SHA with no failure gone: every dampenable event asks the
+session to push, so an unmoved head is proof no push happened between them. A
+heal event (`conflict`, `behind`, `base_fixed`, `dequeued`, and a `base_failure`
+notice that ran out the watch budget) dampens on its FIRST report, provided no
+Bash call in this transcript has run `git push` since that report arrived: the
+usual reason a heal report stands is that the heal is already committed locally
+and waiting on the project's gate, which is exactly when a relaunch has no move
+available (#50), and the push check stands in for the second report's head SHA.
+It reads only the transcript's own command strings, tokenized; any `git … push`
+counts, a deletion or a failed push included, so the error is toward blocking.
+A push made through a wrapper script, through a shell tool other than Bash, or
+from outside this session leaves no such call, and gets the warning where a
+relaunch would have earned a block.
 
 The same dampening covers the case with no watcher report at all: a PR this hook
 already blocked over once, with no watcher launched since, is warned about
@@ -194,6 +202,14 @@ DAMPENABLE_EVENT_RE = re.compile(
 # the same head waits out another identical hour.
 ANY_EVENT_RE = re.compile(r'PR-SENTINEL EVENT:\s*([\w-]+)')
 
+# The events whose single report dampens while the session has not pushed since
+# it: each one's next action is a heal or a human, not a diagnosis, so a second
+# report would tell the session nothing it did not already have. `check_failure`
+# is left out — a failure is usually news, and acting on it is what the block
+# is for.
+HEAL_EVENTS = frozenset(
+    ('conflict', 'behind', 'base_fixed', 'dequeued', 'base_failure'))
+
 # The opening words of the block message, which double as how a block this hook
 # ALREADY made is found on a later turn: the harness records the reason verbatim
 # in records only it writes (see `_prior_block_prs`).
@@ -247,7 +263,7 @@ APP_PR_TOOL_PREFIX = 'mcp__ccd_pr__'
 # The shared scan's needles are unioned in so a single pass feeds it too.
 _NEEDLES = tuple(set(
     ('PR-SENTINEL EVENT', 'pr create', 'pr merge', 'pr close', '/pull/',
-     BLOCK_MARKER, APP_PR_TOOL_PREFIX)
+     'push', BLOCK_MARKER, APP_PR_TOOL_PREFIX)
 ) | set(watchers.SCAN_NEEDLES))
 
 
@@ -407,6 +423,10 @@ def _is_pr_create(command):
     return guard.is_pr_create(command, lenient=True)
 
 
+# Shells whose `-c` string is itself a command line.
+_SHELLS = frozenset(('bash', 'sh', 'zsh', 'dash'))
+
+
 def _pr_close_targets(command):
     """PR numbers a `gh pr merge`/`gh pr close` in this command concludes.
     Tokenized like `_is_pr_create`: a heredoc or a quoted string that only
@@ -420,6 +440,26 @@ def _pr_close_targets(command):
             if num:
                 targets.add(num)
     return targets
+
+
+def _runs_git_push(command):
+    """True if any simple command in `command` carries a `git` word followed by
+    `push`, which reaches through `timeout`, `sudo`, `env`, `xargs` and the like
+    without naming them, and into a `bash -c` string. Deliberately looser than
+    the PostToolUse classifier, which resolves the remote with local `git`
+    reads: here a false positive only costs a block, so a deletion, a failed
+    push and an `echo git push` all count."""
+    for group in guard.tokenize.simple_commands(command, True):
+        for i, word in enumerate(group):
+            base = os.path.basename(word)
+            if base == 'git' and 'push' in group[i + 1:]:
+                return True
+            if base in _SHELLS:
+                for flag, arg in zip(group[i + 1:], group[i + 2:]):
+                    if (flag.startswith('-') and 'c' in flag
+                            and _runs_git_push(arg)):
+                        return True
+    return False
 
 
 def _block_texts(content):
@@ -710,7 +750,8 @@ def _analyze(path):
                    them, so the report is one it cannot
                    clear in-session (or has already cleared locally and cannot
                    push yet); we stop blocking and let `main` warn instead of
-                   nagging forever.
+                   nagging forever. A heal event dampens on its latest report
+                   alone when no `git push` has run since it arrived.
 
     Fail-open: returns `(set(), {})` on any I/O trouble (allow the stop)."""
     created = set()
@@ -728,10 +769,14 @@ def _analyze(path):
     asked = set()              # PRs a previous block by this hook already named
     launched_since_ask = set()  # ... of those, ones watched since that block
     app_pr = False             # the session called the desktop app's PR tools
+    notified_at = {}           # completed launch id -> line of its notification
+                               # (the exit-time enqueue; a resumed session may
+                               # keep only the later delivery)
+    last_push = -1             # line of the last Bash call that ran `git push`
 
     try:
         with open(path, encoding='utf-8', errors='replace') as fh:
-            for raw in fh:
+            for lineno, raw in enumerate(fh):
                 if in_create and TOOL_USE_LINE_RE.search(raw):
                     in_create = False   # a later tool call closes the window
                 if not any(n in raw for n in _NEEDLES):
@@ -770,6 +815,8 @@ def _analyze(path):
                 # task ids, and the completion notifications; True means the
                 # entry was a notification and carries nothing else we read.
                 if scan.feed(obj):
+                    for tid in scan.completed:
+                        notified_at.setdefault(tid, lineno)
                     continue
 
                 msg = obj.get('message') if isinstance(obj.get('message'), dict) else obj
@@ -787,6 +834,8 @@ def _analyze(path):
                                 continue
                             inp = b.get('input') or {}
                             cmd = inp.get('command') or ''
+                            if 'push' in cmd and _runs_git_push(cmd):
+                                last_push = lineno
                             if inp.get('run_in_background'):
                                 wrp = _watcher_redirect_path(cmd, obj.get('cwd'))
                                 if wrp:
@@ -885,6 +934,7 @@ def _analyze(path):
     # judge only its header region so an embedded CI-log excerpt cannot forge the
     # marker or the signature.
     sigs_by_pr = {}     # PR -> report signatures, one per launch, in launch order
+    latest = {}         # PR -> (notification line, signature) of its last report
     for tid, candidates in report_files.items():
         pr = scan.pr_by_toolid[tid]
         text = _launch_report_text(candidates, read_text_by_path)
@@ -895,6 +945,9 @@ def _analyze(path):
         sig = _report_signature(text)
         if sig is not None:
             sigs_by_pr.setdefault(pr, []).append(sig)
+        at = notified_at.get(tid, -1)
+        if at >= latest.get(pr, (-1, None))[0]:
+            latest[pr] = (at, sig)
 
     # Live: a watcher launch whose task has not reported completion.
     live = set(scan.live())
@@ -910,13 +963,18 @@ def _analyze(path):
     # Dampen: an unresolved-and-unwatched PR whose terminal event was reported
     # by two separate watcher runs at one SHA (nothing pushed between them),
     # every failure of the earlier run still in the later one.
+    # A heal event dampens on its latest report alone while nothing has been
+    # pushed since that report arrived.
     # A PR this hook already asked about once, with nothing launched since, is
     # dampened too: the ask cannot be satisfied by repeating it (#77).
     dampened = {}
     for pr in block:
         repeated = _repeated_event(sigs_by_pr.get(pr, []))
+        at, sig = latest.get(pr, (-1, None))
         if repeated:
             dampened[pr] = repeated
+        elif sig is not None and sig[0] in HEAL_EVENTS and last_push < at:
+            dampened[pr] = sig[0]
         elif pr in asked and pr not in launched_since_ask:
             dampened[pr] = REPEAT_ASK
     unwatched = block - set(dampened)
@@ -1017,22 +1075,24 @@ _DAMPEN_DETAIL = {
         'cannot fix (e.g. inherited from the base branch, out-of-scope, or '
         'external)',
     'conflict':
-        'a merge conflict still reported at the same commit across repeated '
-        'watcher reports — nothing has been pushed to clear it, so either the '
-        'heal is done locally and still waiting on your gate, or it needs a '
-        'human',
+        'a merge conflict its watcher reported, with nothing pushed since — '
+        'either the heal is done locally and still waiting on your gate, or it '
+        'needs a human',
     'behind':
-        'a branch still behind its base at the same commit across repeated '
-        'watcher reports — nothing has been pushed to bring it up to date, so '
-        'either the update is done locally and still waiting on your gate, or '
-        'it needs a human',
+        'a branch its watcher reported behind its base, with nothing pushed '
+        'since — either the update is done locally and still waiting on your '
+        'gate, or it needs a human',
+    'base_fixed':
+        'a base branch its watcher reported fixed, with nothing pushed since — '
+        'either the base is merged in locally and still waiting on your gate, '
+        'or it needs a human',
     'dequeued':
-        'a merge-queue removal still reported at the same commit across '
-        'repeated watcher reports — re-enqueueing is a human\'s call, so there '
-        'is nothing further to do here',
+        'a merge-queue removal its watcher reported, with nothing pushed since '
+        '— re-enqueueing is a human\'s call, so there is nothing further to do '
+        'here',
     'base_failure':
-        'a failure inherited from the base branch, still red there through '
-        'repeated full watcher runs at the same commit — nothing here is this '
+        'a failure inherited from the base branch, still red there through a '
+        'full watcher run, with nothing pushed since — nothing here is this '
         'session\'s to fix, and it clears only when the base does; relaunch the '
         'watcher once the base branch has a fix',
     REPEAT_ASK:
