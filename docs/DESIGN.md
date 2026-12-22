@@ -129,6 +129,10 @@ Dampening needs it on the events whose next action is "push": without it two `co
 And every report needs it to date itself — `ready` most of all, since that is the one handed back as a verdict, so a green read at a head a push has already replaced is the one that costs something.
 `error` is the exception the field admits: it can fire with no successful read behind it, so it names the last head it read and marks it unconfirmed, or says none was read.
 
+The last line repeats the event the watcher exited on, as `PR-SENTINEL END: check_failure`.
+A session that reads its report with `tail -5` never prints the first line, and once the output file is reaped the transcript is the only copy left.
+A notice carries no such line, because the watch is still running.
+
 Before a check failure is reported at all, the watcher asks GitHub whether the failure actually blocks anything.
 A job marked `continue-on-error: true` fails its own check row — `gh pr checks` reports `bucket=fail`, indistinguishable from a real failure — while the workflow run it belongs to still concludes `success`.
 The run conclusion is the only place that distinction survives, so the watcher resolves each failing check's run — `gh api` on the run path, taken from the link the check already carries — and treats the failures as passing when **every** one of them sits in a run GitHub concluded `success`.
@@ -461,7 +465,10 @@ It solves its two sub-problems **without a network call and without reading the 
   This is a harness-generated record, so untrusted CI-log text can't forge it; and the `ready`/`closed`/`blocked` "handed off" signal is read straight from that watcher's own output file — the hook opens the file itself (its path is in the completion notification), so the signal holds however the session surfaced the output, whether with the `Read` tool, a Bash `cat`/`tail`, or not at all.
   When the launch redirected the watcher's output somewhere else — the shape a session reaches for so a backgrounded call can carry its exit status out — that file holds only the echoed code, and the report is read from the redirect target named in the launch's own command string.
   That read is deliberately narrow: a truncating redirect to a literal path, ignored if it predates the launch, since a `>>` append leaves the first run's header on top for ever and a reused log path would otherwise donate an earlier run's terminal event.
-  The marker is trusted only in the report's header region, above the first embedded CI-log excerpt, so a forged line in the semi-untrusted log can't fake it — and only the *terminal* markers count, never the `ready_watching` / `blocked_watching` notices of a `PR_SENTINEL_WATCH_UNTIL=closed` watch (see [above](#why-ready-ends-the-watch-by-default-and-what-closed-mode-changes)).
+  The marker is trusted only in text carrying neither CI-log banner, because a `check_failure` report is the only one that embeds a log and it never means the PR is finished.
+  The closing banner matters as much as the opening one: a `tail` can start inside the log, where a forged marker has nothing above it to give it away.
+  When the output file is gone and the session read only its end, the hook takes the event from the report's last line instead, on four conditions: the call opened with a plain `tail` of the file (or a `cat` piped to `tail`), with nothing filtering it, the harness cut nothing from the result, no banner is present, and every `PR-SENTINEL END:` line in the result names a finished event.
+  And only the *terminal* markers count, never the `ready_watching` / `blocked_watching` notices of a `PR_SENTINEL_WATCH_UNTIL=closed` watch (see [above](#why-ready-ends-the-watch-by-default-and-what-closed-mode-changes)).
 
 Check status can't be verified locally (that needs a network call), so "checks pending" is approximated as "opened, not handed off, unwatched"; the block is safe because it fires **at most once per stop-chain** and only asks the session to launch the watcher, which then authoritatively determines check state.
 It respects `stop_hook_active` — a stop that is itself the continuation of a prior block is allowed straight through — so a single chain can never loop, and it **fails open** on any uncertainty (unparseable input, unreadable transcript, no resolvable PR).
