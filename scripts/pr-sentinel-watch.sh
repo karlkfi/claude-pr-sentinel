@@ -520,8 +520,7 @@ gh_unfinished_runs() {
 # turn each `ready` into a timeout. `ready` says it could not check instead.
 read_unfinished_runs() {
 	local out
-	[[ -n "$QUEUE_OWNER" && -n "$HEAD_SHA" ]] || return 0
-	if out=$(gh_unfinished_runs 2>/dev/null) && [[ "$out" =~ ^[0-9]+$ ]]; then
+	if [[ -n "$HEAD_SHA" ]] && out=$(gh_unfinished_runs 2>/dev/null) && [[ "$out" =~ ^[0-9]+$ ]]; then
 		RUNS_UNFINISHED="$out"
 	else
 		RUNS_UNREAD=1
@@ -537,17 +536,14 @@ runs_unread_note() {
 	echo "row yet is not ruled out. Confirm with: gh run list --commit ${HEAD_SHA}"
 }
 
-# Extract a GitHub Actions run id from a check link like
-# https://github.com/o/r/actions/runs/123456/job/789. Empty if none.
-run_id_from_link() {
-	printf '%s\n' "$1" | sed -n 's#.*/actions/runs/\([0-9][0-9]*\).*#\1#p' | head -n1
-}
-
-# Turn the same link into the run's REST path, `repos/<owner>/<repo>/actions/
-# runs/<id>`. Taking owner/repo from the link keeps the lookup correct for a PR
-# in another repo (the watcher accepts a full PR URL). Empty when the link is
-# not an Actions run — an external status check has no run behind it.
+# Turn a check link like https://github.com/o/r/actions/runs/123456/job/789
+# into the run's REST path, `repos/<owner>/<repo>/actions/runs/<id>`. Taking
+# owner/repo from the link keeps the lookup correct for a PR in another repo (the
+# watcher accepts a full PR URL). Empty when the link is not an Actions run — an
+# external status check has no run behind it — or is on another host than the
+# PR: asking the PR's host would name that host's repository to it.
 run_api_path_from_link() {
+	[[ "$1" == "https://${PR_HOST}/"* ]] || return 0
 	printf '%s\n' "$1" \
 		| sed -n 's#^https://[^/]*/\([^/]*\)/\([^/]*\)/actions/runs/\([0-9][0-9]*\).*#repos/\1/\2/actions/runs/\3#p' \
 		| head -n1
@@ -705,7 +701,7 @@ base_failures_only() {
 		[[ -z "$link" ]] && continue
 		path=$(run_api_path_from_link "$link")
 		if [[ -z "$path" ]]; then
-			BASE_UNRESOLVED="a failing check has no GitHub Actions run behind it"
+			BASE_UNRESOLVED="a failing check has no GitHub Actions run behind it on this PR's host"
 			return 1
 		fi
 		case " $seen " in *" $path "*) continue ;; esac
@@ -1012,9 +1008,9 @@ checks_not_read() {
 # Print the sanitized, size-capped CI log excerpt for a failed run id.
 # Keeps the TAIL (failures surface at the end) and notes truncation.
 log_excerpt() {
-	local run_id="$1" raw="" stripped size
+	local run_id="$1" raw stripped size
 	# Without `--repo`, gh looks the run up in the directory's own repository.
-	[[ -n "$PR_HOST" ]] && raw=$(gh run view "$run_id" \
+	raw=$(gh run view "$run_id" \
 		--repo "${PR_HOST}/${QUEUE_OWNER}/${QUEUE_REPO}" \
 		--log-failed 2>/dev/null || true)
 	if [[ -z "$raw" ]]; then
@@ -1118,7 +1114,8 @@ emit_check_failure() {
 	local seen=""
 	while IFS= read -r link; do
 		[[ -z "$link" ]] && continue
-		run_id=$(run_id_from_link "$link")
+		run_id=$(run_api_path_from_link "$link")
+		run_id="${run_id##*/}"
 		[[ -z "$run_id" ]] && continue
 		case " $seen " in *" $run_id "*) continue ;; esac
 		seen="$seen $run_id"

@@ -100,8 +100,10 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
   - a failing run's step log (`gh run view --log-failed`), from the PR's repository, only on a failure.
 - Every read above goes to the GitHub host the PR is on, which on GitHub Enterprise is your Enterprise host.
   `gh pr view` and `gh pr checks` take that host from the PR's URL, or from your checkout when the watcher was given a bare number.
-  Every other read names the host in the URL `gh pr view` returned, so an Enterprise repository's name is not sent to `github.com` (`test_every_read_goes_to_the_host_the_pr_is_on`), and with no such URL those reads are skipped (`test_an_unread_host_is_not_guessed`).
-- The workflow-run reads above go to that host's Actions REST API, under the repository named in the check's own link: `actions/runs/{id}` for a single run, and `actions/workflows/{id}/runs` for that workflow's latest run on the base branch, filtered by GitHub to `push` runs (`event=push`) so a fork's pull-request run from a same-named branch is never returned.
+  Every other read names the host in the URL `gh pr view` returned, so an Enterprise PR's repository is not named to `github.com` (`test_every_read_goes_to_the_host_the_pr_is_on`), and with no such URL those reads are skipped (`test_an_unread_host_is_not_guessed`).
+  A check can link to a run on another host, such as private CI reporting on a public PR; that run is not looked up on either host (`test_a_run_on_another_host_is_not_looked_up`).
+- The workflow-run reads above go to that host's Actions REST API.
+  The unfinished-runs count is read under the PR's own repository, and the others under the repository named in the check's own link: `actions/runs/{id}` for a single run, and `actions/workflows/{id}/runs` for that workflow's latest run on the base branch, filtered by GitHub to `push` runs (`event=push`) so a fork's pull-request run from a same-named branch is never returned.
   The ancestry read goes to the same repository's `compare/{base}...{head}` endpoint.
 - It **never** requests the PR body, PR review comments, or issue comments: `test_never_queries_comments_or_body` fails when a `gh` argument line, GraphQL query or `-q` filter names them.
   Apart from the failing run's step log and the `compare` response described above, what it reads is GitHub-controlled check metadata and merge state.

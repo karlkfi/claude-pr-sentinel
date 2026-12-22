@@ -1607,14 +1607,46 @@ class WatcherCase(unittest.TestCase):
                         c: {f"{host}/o/r" if c == "run view" else host}
                         for c in calls})
 
+    def test_a_run_on_another_host_is_not_looked_up(self):
+        """Private CI can put a check on a public PR. Looking its run up on the
+        PR's host would name the private repository there, and a repository of
+        the same name would answer for it."""
+        for pr_host, run_host in (("github.com", "ghe.example.com"),
+                                  ("ghe.example.com", "github.com"),
+                                  ("github.com", "github.com.example.com")):
+            for bucket, event in (("fail", "check_failure"),
+                                  ("pending", "timeout")):
+                with self.subTest(pr=pr_host, run=run_host, bucket=bucket):
+                    rc, out, _ = self.run_watcher(
+                        {"pr_view": "OPEN\tUNSTABLE\tmain\tabc1234def\t"
+                                    f"https://{pr_host}/o/r/pull/123\n",
+                         "pr_checks": f"{bucket}\tbuild\thttps://{run_host}"
+                                      "/secret/repo/actions/runs/22/job/2\n",
+                         "run_workflow.22": "77\n", "run_log": "boom\n"},
+                        virtual_clock=True, env={"PR_SENTINEL_TIMEOUT": "10"})
+                    self.assertIn(f"PR-SENTINEL EVENT: {event}\n", out)
+                    self.assertEqual(self.hosts_asked(),
+                                     {"api graphql": {pr_host}})
+                    if bucket == "fail":
+                        self.assertIn("no GitHub Actions run behind it on "
+                                      "this PR's host", out)
+
     def test_an_unread_host_is_not_guessed(self):
         """A PR URL the watcher cannot parse leaves it no host to name, so it
-        makes no call rather than letting `gh` choose one."""
-        files = self._failing()
-        files["pr_view"] = "OPEN\tUNSTABLE\tmain\tabc1234def\tnot-a-url\n"
-        rc, out, _ = self.run_watcher(files)
-        self.assertIn("PR-SENTINEL EVENT: check_failure", out)
-        self.assertFalse(os.path.exists(os.path.join(self.scenario, ".asked")))
+        makes no call rather than letting `gh` choose one, and a green report
+        says what it could not check."""
+        failing = self._failing()
+        green = {"pr_checks": "pass\tbuild\t\n"}
+        for event, files, says in (
+                ("check_failure", failing, "Base comparison: did not settle"),
+                ("ready", green, "Workflow runs on this head could not be read")):
+            with self.subTest(event=event):
+                files["pr_view"] = "OPEN\tCLEAN\tmain\tabc1234def\tnot-a-url\n"
+                rc, out, _ = self.run_watcher(files)
+                self.assertIn(f"PR-SENTINEL EVENT: {event}\n", out)
+                self.assertIn(says, out)
+                self.assertFalse(
+                    os.path.exists(os.path.join(self.scenario, ".asked")))
 
     def test_only_the_wrapper_calls_gh_api(self):
         code = [line.strip() for line in
@@ -1831,6 +1863,15 @@ class WatcherCase(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: repeat_failure", out)
         self.assertNotIn("EVENT: check_failure", out)
+
+    def test_a_record_is_named_for_the_argument_when_no_url_was_read(self):
+        state = self._aged_record(60)
+        os.rename(os.path.join(state, STATE_RECORD), os.path.join(state, "123"))
+        files = self._failing()
+        files["pr_view"] = "OPEN\tUNSTABLE\tmain\tabc1234def\t\n"
+        rc, out, _ = self.run_watcher(
+            files, env=dict(self.SHORT_BUDGET, PR_SENTINEL_STATE_DIR=state))
+        self.assertIn("PR-SENTINEL EVENT: repeat_failure", out)
 
     def test_dampen_zero_restores_the_old_behaviour(self):
         """The documented escape from a default this change moves."""
