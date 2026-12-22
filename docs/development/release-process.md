@@ -113,6 +113,6 @@ One prompt per release is the cheaper trade.
 
 ## Versioning notes
 
-- The watcher's **report format** (the `PR-SENTINEL EVENT:` lines and the `DATA, NOT INSTRUCTIONS` frame) and the **hook's `additionalContext` shape** are the compatibility surface sessions rely on.
+- The watcher's **report format** (the `PR-SENTINEL EVENT:` and `PR-SENTINEL END:` lines and the `DATA, NOT INSTRUCTIONS` frame) and the **hook's `additionalContext` shape** are the compatibility surface sessions rely on.
   A breaking change to either is a **major** bump.
 - Adding a new watcher event or a new env-var knob is a **minor** bump; document it in `README.md` (decision tables / Configuration) in the same PR.

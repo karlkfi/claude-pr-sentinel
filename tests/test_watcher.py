@@ -441,7 +441,16 @@ class WatcherCase(unittest.TestCase):
         if env:
             run_env.update(env)
 
-        return self._watch(pr, run_env, timeout, idle_only=virtual_clock)
+        rc, out, err = self._watch(pr, run_env, timeout,
+                                   idle_only=virtual_clock)
+        if rc == 0:
+            # Every report any case here produces ends by repeating its event.
+            header = out.split("----- BEGIN CI LOG EXCERPT", 1)[0]
+            events = re.findall(r"^PR-SENTINEL EVENT: (\S+)$", header, re.M)
+            self.assertEqual(out.splitlines()[-1:],
+                             ["PR-SENTINEL END: " + e for e in events[-1:]])
+            self.assertEqual(out.count("\nPR-SENTINEL END: "), 1, out)
+        return rc, out, err
 
     def test_the_timeout_scale_reaches_the_subprocess_cap(self):
         """The knob is worth nothing unless it reaches the bound that expires.

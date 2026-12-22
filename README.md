@@ -297,6 +297,7 @@ It respects `stop_hook_active` so it blocks once and then lets the stop proceed.
 | checks still pending | *(keep polling, paced by how long they've been running)* | — |
 
 Every event report starts with a stable `PR-SENTINEL EVENT: <type>` line, so it's greppable in the transcript.
+Its last line is `PR-SENTINEL END: <type>`, naming the event it exited on, so a session that printed only the end of the report still recorded which event it was.
 The `PR:` line under it is the pull request's full URL, read from GitHub, whatever form the watcher was launched with: a bare number resolves against the directory the watcher started in, so the URL is what shows a watch on the wrong repository.
 An `error` before the first successful read can only repeat the argument it was given.
 Every report names the head commit (`Head SHA:`), so it dates itself — a **ready** from a watcher armed before your last push is otherwise byte-identical to one that covers it, and a **conflict** re-reported while your local gate runs is byte-identical to one the base branch just caused.

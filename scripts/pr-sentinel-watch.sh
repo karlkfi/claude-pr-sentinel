@@ -1040,8 +1040,17 @@ emit_framed_log() {
 # --------------------------------------------------------------------------
 
 report_header() {
+	REPORT_EVENT="$1"
 	echo "PR-SENTINEL EVENT: $1"
 	echo "PR: ${PR_URL:-$PR}"
+}
+
+# Repeat the event as the report's last line, then exit. A session that reads
+# only a `tail` of the report still prints it, which is what lets the Stop hook
+# see a finished PR once the output file is gone.
+end_report() {
+	echo "PR-SENTINEL END: ${REPORT_EVENT}"
+	exit 0
 }
 
 # What the base comparison did, on a report that is WAKING the session rather
@@ -1119,7 +1128,7 @@ emit_check_failure() {
 		echo "(no GitHub Actions run id resolvable from the failing checks;"
 		echo " inspect the checks directly with: gh pr checks ${PR})"
 	fi
-	exit 0
+	end_report
 }
 
 # The non-terminal counterpart of emit_check_failure, for a failure the PR
@@ -1205,7 +1214,7 @@ emit_base_fixed() {
 	echo "Then relaunch this watcher. If the same check is still red at the new"
 	echo "head, it IS this PR's own and the next report says so with check_failure,"
 	echo "log excerpt included. Do NOT auto-merge."
-	exit 0
+	end_report
 }
 
 # The non-terminal counterpart of emit_check_failure for a failure an EARLIER
@@ -1317,7 +1326,7 @@ emit_conflict() {
 		stacked_caveat
 	fi
 	echo "Resolve conflicts, run the local gate, push, then relaunch this watcher."
-	exit 0
+	end_report
 }
 
 emit_behind() {
@@ -1340,7 +1349,7 @@ emit_behind() {
 		stacked_caveat
 	fi
 	echo "Run the local gate, push, then relaunch this watcher."
-	exit 0
+	end_report
 }
 
 emit_dequeued() {
@@ -1402,7 +1411,7 @@ emit_dequeued() {
 	fi
 	echo "Do NOT re-enqueue or merge it yourself: enqueueing starts a merge, and"
 	echo "merge authority stays with a human."
-	exit 0
+	end_report
 }
 
 # What `ready` and `ready_watching` say about the checks, derived from the merge
@@ -1458,7 +1467,7 @@ emit_ready() {
 		echo "review. Do NOT auto-merge."
 	fi
 	runs_unread_note
-	exit 0
+	end_report
 }
 
 # The non-terminal counterpart of emit_ready, used only when
@@ -1509,7 +1518,7 @@ emit_ready_draft() {
 	echo "draft flag (if: draft == false, run again on ready_for_review): on a draft"
 	echo "they report as skipping, which counts as passing here, so they first run"
 	echo "after the undraft, and nothing relaunches a watcher for that."
-	exit 0
+	end_report
 }
 
 # The non-terminal counterpart of emit_ready_draft, for PR_SENTINEL_WATCH_UNTIL=
@@ -1550,7 +1559,7 @@ blocked_detail() {
 emit_blocked() {
 	report_header blocked
 	blocked_detail
-	exit 0
+	end_report
 }
 
 # The non-terminal counterpart of emit_blocked, for PR_SENTINEL_WATCH_UNTIL=
@@ -1592,7 +1601,7 @@ unchecked_detail() {
 emit_unchecked() {
 	report_header unchecked
 	unchecked_detail "$1"
-	exit 0
+	end_report
 }
 
 # The non-terminal counterpart of emit_unchecked, for PR_SENTINEL_WATCH_UNTIL=
@@ -1614,7 +1623,7 @@ emit_closed() {
 	echo "Head SHA: ${HEAD_SHA}"
 	echo
 	echo "The PR was ${lower}. The watcher is done; no further action needed."
-	exit 0
+	end_report
 }
 
 emit_timeout() {
@@ -1675,7 +1684,7 @@ emit_timeout() {
 		echo "withheld rather than repeated."
 	fi
 	echo "Next action: check the PR status and relaunch the watcher if still open."
-	exit 0
+	end_report
 }
 
 emit_error() {
@@ -1695,7 +1704,7 @@ emit_error() {
 	echo "permanent failure (auth or an unresolvable PR) or transient failures that"
 	echo "persisted past the ${GH_RETRY_HORIZON}s retry horizon. Verify 'gh auth"
 	echo "status' and the PR id, then relaunch the watcher."
-	exit 0
+	end_report
 }
 
 # --------------------------------------------------------------------------
