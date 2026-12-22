@@ -126,6 +126,15 @@ GH_STUB = textwrap.dedent(
     [[ -n "${GH_STUB_DELAY:-}" ]] && /bin/sleep "$GH_STUB_DELAY"
     # One byte per call: the harness reads this file's growth as progress.
     printf . >> "$dir/.progress"
+    # Where each `gh api` and `gh run` call was addressed, for hosts_asked().
+    if [[ "${1:-}" == api || "${1:-}" == run ]]; then
+      prev="" asked=""
+      for arg in "$@"; do
+        case "$prev" in --hostname|--repo) asked="$arg" ;; esac
+        prev="$arg"
+      done
+      printf '%s %s\t%s\n' "$1" "$2" "$asked" >> "$dir/.asked"
+    fi
 
     # Print fixture <key>, preferring the per-call file key.N (N = this key's
     # own call count). Returns 1 when neither key.N nor key exists. A
@@ -301,6 +310,21 @@ NETWORK_DOWN = ('Get "https://api.example.invalid/graphql": dial tcp: '
                 'lookup api.example.invalid: no such host\n')
 
 
+# The file the watcher keeps its last report in for the PR `complete_pr_view`
+# fills in.
+STATE_RECORD = "https___github_com_o_r_pull_123"
+
+
+def complete_pr_view(row):
+    """A `pr_view` fixture row with the head and URL a real `gh pr view` always
+    returns filled in where the case left them off."""
+    fields = row.rstrip("\n").split("\t")
+    if len(fields) not in (3, 4):
+        return row
+    defaults = ["abc1234", "https://github.com/o/r/pull/123"]
+    return "\t".join(fields + defaults[len(fields) - 3:]) + "\n"
+
+
 def sleeps(stderr):
     """The durations the watcher asked for, in order (virtual_clock runs only)."""
     return [int(m) for m in re.findall(r"^SLEEP (\d+)$", stderr, re.M)]
@@ -419,9 +443,12 @@ class WatcherCase(unittest.TestCase):
                 f.write(body)
             os.chmod(path, 0o755)
         for name, content in files.items():
+            if name.startswith("pr_view") and not name.endswith(".stderr"):
+                content = complete_pr_view(content)
             with open(os.path.join(scen, name), "w", encoding="utf-8") as f:
                 f.write(content)
 
+        self.scenario = scen
         run_env = dict(os.environ)
         run_env["PATH"] = bindir + os.pathsep + run_env["PATH"]
         run_env["GH_STUB_DIR"] = scen
@@ -442,6 +469,16 @@ class WatcherCase(unittest.TestCase):
             run_env.update(env)
 
         return self._watch(pr, run_env, timeout, idle_only=virtual_clock)
+
+    def hosts_asked(self):
+        """{call: {where it was sent}} for the last run's `gh api` and `gh run`
+        calls, "" standing for a call that named no host."""
+        asked = {}
+        with open(os.path.join(self.scenario, ".asked"), encoding="utf-8") as f:
+            for line in f:
+                call, where = line.rstrip("\n").split("\t")
+                asked.setdefault(call.split("?")[0], set()).add(where)
+        return asked
 
     def test_the_timeout_scale_reaches_the_subprocess_cap(self):
         """The knob is worth nothing unless it reaches the bound that expires.
@@ -1527,6 +1564,65 @@ class WatcherCase(unittest.TestCase):
         self.assertIn("no main run of that workflow at or before its fork "
                       "point (f0f0f0f) settled", out)
 
+    def test_every_read_goes_to_the_host_the_pr_is_on(self):
+        """`gh api` takes no host from the directory, so with github.com logged
+        in as well it sent an Enterprise repository's name there. The failing
+        case walks back from the fork point, which reaches every read a
+        failure causes."""
+        failing = self._walk([("success", "47815b6adeadbeef"),
+                              ("success", "bbbb222")], contains={"bbbb222"})
+        failing.update({"run_event.22": "pull_request\t600\n",
+                        "run_log": "boom\n"})
+        pending = {
+            "pr_view": "OPEN\tCLEAN\tmain\n",
+            "pr_checks": ("pending\tbuild\t"
+                          "https://github.com/o/r/actions/runs/22/job/2\n"),
+            "run_workflow.22": "77\n", "base_duration.77": "30\n"}
+        green = {"pr_view": "OPEN\tCLEAN\tmain\n",
+                 "pr_checks": "pass\tbuild\t\n"}
+        dequeued = {"pr_view": "OPEN\tCLEAN\tmain\n", "queue_entry": "false\n",
+                    "queue_entry.1": "true\n",
+                    "dequeue_actor": "Bot\tgithub-merge-queue\n"}
+        run, runs = "api repos/o/r/actions/runs/22", "api repos/o/r/actions/runs"
+        base = "api repos/o/r/actions/workflows/%s/runs"
+        for host in ("github.com", "ghe.example.com"):
+            for event, files, calls in (
+                    ("check_failure", failing,
+                     {"api graphql", run, base % 99, "run view",
+                      "api repos/o/r/compare/47815b6adeadbeef...abc1234def",
+                      "api repos/o/r/compare/bbbb222...abc1234def"}),
+                    ("timeout", pending, {"api graphql", run, base % 77}),
+                    ("ready", green, {"api graphql", runs}),
+                    ("dequeued", dequeued, {"api graphql"})):
+                with self.subTest(host=host, event=event):
+                    files = {k: (complete_pr_view(v) if k == "pr_view" else v)
+                             .replace("https://github.com/", f"https://{host}/")
+                             for k, v in files.items()}
+                    rc, out, _ = self.run_watcher(
+                        files, virtual_clock=True,
+                        env={"PR_SENTINEL_TIMEOUT": "10"})
+                    self.assertIn(f"PR-SENTINEL EVENT: {event}\n", out)
+                    asked = self.hosts_asked()
+                    self.assertEqual(asked, {
+                        c: {f"{host}/o/r" if c == "run view" else host}
+                        for c in calls})
+
+    def test_an_unread_host_is_not_guessed(self):
+        """A PR URL the watcher cannot parse leaves it no host to name, so it
+        makes no call rather than letting `gh` choose one."""
+        files = self._failing()
+        files["pr_view"] = "OPEN\tUNSTABLE\tmain\tabc1234def\tnot-a-url\n"
+        rc, out, _ = self.run_watcher(files)
+        self.assertIn("PR-SENTINEL EVENT: check_failure", out)
+        self.assertFalse(os.path.exists(os.path.join(self.scenario, ".asked")))
+
+    def test_only_the_wrapper_calls_gh_api(self):
+        code = [line.strip() for line in
+                WATCHER.read_text(encoding="utf-8").splitlines()
+                if not line.strip().startswith("#")]
+        self.assertEqual([line for line in code if "gh api" in line],
+                         ['gh api "$@" --hostname "$PR_HOST"'])
+
     def test_the_walk_is_capped(self):
         """A head far behind a busy base must not cost a compare per run."""
         runs = [("failure", "%07x" % (0xa000000 + i)) for i in range(8)]
@@ -1706,7 +1802,7 @@ class WatcherCase(unittest.TestCase):
         Naming the age makes the boundary the subject instead of the weather.
         """
         state = tempfile.mkdtemp(prefix="pr-sentinel-state-")
-        with open(os.path.join(state, "123"), "w", encoding="utf-8") as f:
+        with open(os.path.join(state, STATE_RECORD), "w", encoding="utf-8") as f:
             f.write("%d\tcheck_failure\tabc1234def\tbuild (fail)\n"
                     % (int(time.time()) - age))
         return state
@@ -1748,7 +1844,7 @@ class WatcherCase(unittest.TestCase):
         """Fail OPEN, like every other uncertainty in this script: an
         unreadable record costs the dampening, never the wake."""
         state = tempfile.mkdtemp(prefix="pr-sentinel-state-")
-        with open(os.path.join(state, "123"), "w", encoding="utf-8") as f:
+        with open(os.path.join(state, STATE_RECORD), "w", encoding="utf-8") as f:
             f.write("not-a-timestamp\tcheck_failure\tabc1234def\tbuild (fail)\n")
         rc, out, _ = self.run_watcher(
             self._failing(),
@@ -3279,8 +3375,8 @@ class WatcherCase(unittest.TestCase):
             case "${1:-}:${2:-}" in
               pr:view)
                 n=$((n + 1)); echo "$n" > "$c"
-                if (( n >= 6 )); then printf 'MERGED\tUNKNOWN\tmain\tabc1234def\n'
-                else printf 'OPEN\tCLEAN\tmain\tabc1234def\n'; fi
+                if (( n >= 6 )); then printf 'MERGED\tUNKNOWN\tmain\tabc1234def\thttps://github.com/o/r/pull/7\n'
+                else printf 'OPEN\tCLEAN\tmain\tabc1234def\thttps://github.com/o/r/pull/7\n'; fi
                 exit 0 ;;
               pr:checks)
                 printf 'pending\tbuild\thttps://github.com/o/r/actions/runs/22/job/2\n'
@@ -3385,7 +3481,8 @@ class WatcherCase(unittest.TestCase):
             stripped = line.strip()
             if stripped.startswith("#"):
                 continue  # prose comment, not an invocation
-            if "gh " in stripped or "--json" in stripped or "-q " in stripped:
+            if ("gh " in stripped or "gh_api " in stripped
+                    or "--json" in stripped or "-q " in stripped):
                 low = stripped.lower()
                 for term in forbidden:
                     self.assertNotIn(
@@ -3486,7 +3583,8 @@ def undisclosed_rest_reads(script, privacy):
     traversed object does, and Q12's `.../actions/workflows/<id>/runs` arrived
     with nothing but a hand edit to disclose it.
 
-    Two shapes carry a path here — the argument to `gh api`, and the `repos/`
+    Two shapes carry a path here — the argument to `gh api` or to the
+    watcher's `gh_api` wrapper around it, and the `repos/`
     literal a helper assembles for it — so both are scanned. Matching ignores
     case, since prose capitalises ("GitHub's Actions REST API").
 
@@ -3498,7 +3596,7 @@ def undisclosed_rest_reads(script, privacy):
     code = "\n".join(line for line in script.splitlines()
                      if not line.strip().startswith("#"))
     paths = {m.group(1) or m.group(2) or m.group(3) for m in re.finditer(
-        r"""gh api\s+(?:\\\s*)?(?:"([^"]*)"|'([^']*)'|(\S+))""", code)}
+        r"""gh[_ ]api\s+(?:\\\s*)?(?:"([^"]*)"|'([^']*)'|(\S+))""", code)}
     paths.discard("graphql")
     paths |= set(re.findall(r"\brepos/\S+", code))
     names = set()
