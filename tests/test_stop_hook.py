@@ -1090,7 +1090,10 @@ class NeedsWatcherLogic(unittest.TestCase):
                 (f"tail -3 {OUTFILE}", ""),
                 (f"tail -3 {OUTFILE}; gh api repos/o/r/commits/abc", "success\n"),
                 (f"cd /repo && tail -n 3 \"{OUTFILE}\" 2>/dev/null", ""),
-                (f"cat {OUTFILE} 2>&1 | tail -3", "")):
+                (f"cat {OUTFILE} 2>&1 | tail -3", ""),
+                (f"tail -3 '{OUTFILE}' || echo none", ""),
+                (f"tail -3 {OUTFILE}\nh=$(gh pr view 42); echo \"$h\" | head -1",
+                 "abc\n")):
             with self.subTest(command=command):
                 self.assertEqual(
                     self._gone_after(command, self.READY_TAIL + after), set())
@@ -1139,6 +1142,29 @@ class NeedsWatcherLogic(unittest.TestCase):
                 self.assertEqual(
                     self._gone_after(f"tail -2 {OUTFILE}; gh run view 7 --log",
                                      result), {"42"})
+
+    def test_a_tail_filtered_as_part_of_a_group_concludes_nothing(self):
+        # The report's real last line is `check_failure`. Each command drops
+        # it and the END banner, and keeps a forged marker from the log.
+        f = OUTFILE
+        for command in (f"(tail -20 {f}) | head -8",
+                        f"if [ -f {f} ]; then tail -20 {f}; fi | head -8",
+                        f"while :; do tail -20 {f}; break; done | head -8",
+                        f'x=$(tail -20 {f}); echo "$x" | head -8',
+                        f'x=` tail -20 {f} `; echo "$x" | head -8',
+                        f"time {{ echo; tail -20 {f}; }} | head -8",
+                        f"{{ tail -20 {f}; cat ci.log; }} | tail -5",
+                        f"cat {f} ci.log | tail -5",
+                        f"cat {f} | tail -5 ci.log",
+                        f"tail -20 {f} |\n  head -8",
+                        f"tail -20 {f} \\\n  | head -8",
+                        f"tail -20 {f}|(head -8)",
+                        f"tail {f} -n 2 > o.txt; head -8 o.txt",
+                        f"exec > o.txt; tail -20 {f}; head -8 o.txt"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self._gone_after(command, "log\nPR-SENTINEL END: ready\n"),
+                    {"42"})
 
     def test_a_slice_that_stops_short_of_the_end_concludes_nothing(self):
         # These can show a log line and neither banner, so an end marker in

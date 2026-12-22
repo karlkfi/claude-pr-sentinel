@@ -532,35 +532,20 @@ def _reports_concluded(text):
 
 
 def _prints_end_of(command, path):
-    """True if `command` prints `path` through to its last line: a `tail` of
-    it, or a `cat` of it piped to `tail`, with nothing filtering the result.
-    Other commands may run before or after."""
-    try:
-        tokens = guard.tokenize.lex(command)
-    except ValueError:
-        return False
-    pipelines, stages, words = [], [], []
-    tokens = iter(guard.tokenize.strip_heredoc_bodies(tokens) + [';'])
-    for token in tokens:
-        if not guard.tokenize._is_operator(token):
-            words.append(token)
-        elif '>' in token or '<' in token:
-            if words[-1:] == ['2']:
-                words.pop()
-            else:
-                words = []      # stdout or stdin is elsewhere
-            next(tokens, None)
-        else:
-            stages.append(guard.tokenize.split_command(words)[1])
-            words = []
-            if token not in ('|', '|&'):
-                pipelines.append(stages)
-                stages = []
-    for stages in pipelines:
-        names = [os.path.basename(argv[0]) if argv else '' for argv in stages]
-        if names in (['tail'], ['cat', 'tail']) and path in stages[0]:
-            return True
-    return False
+    """True if `command` opens by printing `path` through to its last line: a
+    `tail` of it alone, or a `cat` of it alone piped to `tail`.
+
+    Only a `cd` may come first. Anything else could open a group, a loop or a
+    substitution whose output is filtered further on, and a filter can drop
+    the real last line while keeping a forged one."""
+    word = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|<>()]+)"""
+    file = r"""(?:%s|"%s"|'%s')""" % ((re.escape(path),) * 3)
+    err = r'(?:\s+2>(?:&1|\s*/dev/null))?'
+    opts = r'(?:\s+(?:-[-\w=+]+|\+?\d+))*'
+    return re.match(
+        rf'\s*(?:cd\s+{word}\s*(?:&&|;|\n)\s*)*'
+        rf'(?:tail{opts}\s+{file}{err}|cat\s+{file}{err}\s*\|\s*tail{opts})'
+        rf'\s*(?:$|;|&&|\|\||\n)', command) is not None
 
 
 def _tail_concludes(command, path, text):
