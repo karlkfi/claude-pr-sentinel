@@ -90,6 +90,7 @@ that livelock we DAMPEN, and the stop is allowed with a non-blocking warning
 instead. A `check_failure` dampens once two separate watcher runs have reported
 it at the same head SHA with no failure gone: every dampenable event asks the
 session to push, so an unmoved head is proof no push happened between them. A
+`git push` after the later report ends that proof, and the PR blocks again. A
 heal event (`conflict`, `behind`, `base_fixed`, `dequeued`, and a `base_failure`
 notice that ran out the watch budget) dampens on its FIRST report, provided no
 Bash call in this transcript has run `git push` since that report arrived: the
@@ -758,7 +759,8 @@ def _analyze(path):
                    clear in-session (or has already cleared locally and cannot
                    push yet); we stop blocking and let `main` warn instead of
                    nagging forever. A heal event dampens on its latest report
-                   alone when no `git push` has run since it arrived.
+                   alone. Neither dampens once a `git push` has run since the
+                   latest report arrived.
 
     Fail-open: returns `(set(), {})` on any I/O trouble (allow the stop)."""
     created = set()
@@ -970,17 +972,18 @@ def _analyze(path):
     # Dampen: an unresolved-and-unwatched PR whose terminal event was reported
     # by two separate watcher runs at one SHA (nothing pushed between them),
     # every failure of the earlier run still in the later one.
-    # A heal event dampens on its latest report alone while nothing has been
-    # pushed since that report arrived.
+    # A heal event dampens on its latest report alone.
+    # A push since the latest report undoes both: nothing watches the new head.
     # A PR this hook already asked about once, with nothing launched since, is
     # dampened too: the ask cannot be satisfied by repeating it (#77).
     dampened = {}
     for pr in block:
         repeated = _repeated_event(sigs_by_pr.get(pr, []))
         at, sig = latest.get(pr, (-1, None))
-        if repeated:
+        pushed_since = last_push > at
+        if repeated and not pushed_since:
             dampened[pr] = repeated
-        elif sig is not None and sig[0] in HEAL_EVENTS and last_push < at:
+        elif sig is not None and sig[0] in HEAL_EVENTS and not pushed_since:
             dampened[pr] = sig[0]
         elif pr in asked and pr not in launched_since_ask:
             dampened[pr] = REPEAT_ASK
