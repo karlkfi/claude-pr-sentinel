@@ -236,6 +236,17 @@ class NewlineSeparatorUnit(unittest.TestCase):
                          "gh_run_watch")
 
 
+    def test_a_poll_after_a_comment_is_classified(self):
+        for command in ("true # note\ngh run watch 5",
+                        "# it's a note\ngh run watch 5",
+                        "echo a#b; gh run watch 5",
+                        "[ $# -gt 0 ]; gh run watch 5"):
+            self.assertEqual(guard.classify_poll(command), "gh_run_watch", command)
+        for command in ("true # gh run watch 5", "true; # gh run watch 5\nls",
+                        "# gh run watch 5"):
+            self.assertIsNone(guard.classify_poll(command), command)
+
+
 class ReservedWordCdUnit(unittest.TestCase):
     """Where a `gh pr create` runs when a `cd` before it sits behind a reserved
     word (Q73). A branch or loop body may never run, so it names nowhere."""
@@ -247,6 +258,7 @@ class ReservedWordCdUnit(unittest.TestCase):
                     # Q97: the create runs only if its body did, `cd` included.
                     "if c; then cd /b; gh pr create; fi",
                     "case x in x) cd /b; gh pr create;; esac",
+                    "A=(); cd /b; gh pr create",
                     "c && { :; cd /b; gh pr create; }"):
             self.assertEqual(guard.pr_create_cwd("/a", cmd), "/b", cmd)
 
@@ -264,6 +276,8 @@ class ReservedWordCdUnit(unittest.TestCase):
                     "case x in y) cd /b;; x) gh pr create;; esac",
                     "case x in y) cd /b;& z) gh pr create;; esac",
                     "function f { :; cd /b; }; f; gh pr create",
+                    "f() { :; cd /b; }; gh pr create; f",
+                    "f()\n{ :; cd /b; }\ngh pr create; f",
                     "coproc if c; then :; cd /b; gh pr create; fi"):
             self.assertIsNone(guard.pr_create_cwd("/a", cmd), cmd)
 

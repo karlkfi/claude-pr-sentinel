@@ -40,6 +40,7 @@ do with a string shlex will not take. The guard returns nothing and defers
 because an apostrophe in a heredoc PR body otherwise cost it the `gh pr create`
 on the line after.
 """
+import io
 import os
 import re
 import shlex
@@ -50,10 +51,34 @@ import shlex
 OPERATOR_CHARS = ';()<>|&\n'
 
 
+class _Source(io.StringIO):
+    """shlex calls `readline` only to skip a comment. Stop short of the newline,
+    which still separates the commands on either side."""
+
+    def readline(self, *args):
+        line = super().readline(*args)
+        if line.endswith('\n'):
+            self.seek(self.tell() - 1)
+        return line
+
+
+class _Lexer(shlex.shlex):
+    """shlex opens a comment at any `#`; bash only at one starting a word, so
+    `$#` and `a#b` are words."""
+
+    @property
+    def commenters(self):
+        return '#' if self.state == ' ' else ''
+
+    @commenters.setter
+    def commenters(self, value):
+        pass   # shlex's own `__init__` assigns it
+
+
 def lex(text):
     """shlex tokens for a command string, with newlines separating rather than
     vanishing. Raises ValueError on an unbalanced quote."""
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=OPERATOR_CHARS)
+    lexer = _Lexer(_Source(text), posix=True, punctuation_chars=OPERATOR_CHARS)
     lexer.whitespace_split = True
     lexer.whitespace = lexer.whitespace.replace('\n', '')
     return list(lexer)
@@ -369,7 +394,7 @@ class _Bodies:
     def __init__(self):
         self.stack = []
         self.count = 0
-        self.defining = False   # `function f` read, its body still to open
+        self.defining = False   # `function f` or `f()` read, body still to open
 
     def open(self, unsure):
         self.count += 1
@@ -435,6 +460,9 @@ def joined_commands(command, lenient=False):
             body = body if target else bodies.enter(join, cur)
             groups.append((join, body, cur))
             cur = []
+        if token.startswith('()') and flushed \
+                and not groups[-1][2][-1].endswith(('$', '=')):
+            bodies.defining = True
         if ';;' in token or ';&' in token:
             bodies.branch()      # the next arm of a `case`
         kind = _join(token)

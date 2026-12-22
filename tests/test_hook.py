@@ -763,7 +763,13 @@ class PushDirectory(unittest.TestCase):
                     "function f\n{ true; " + cd + "; }\n{push}; f",
                     "if true; then function f\n{ " + cd + "; }\n{push}; fi; f",
                     "coproc { true; " + cd + "; }; {push}",
-                    "coproc job { true; " + cd + "; }; {push}"):
+                    "coproc job { true; " + cd + "; }; {push}",
+                    # A comment ends before its newline, and `#` inside a word
+                    # opens none, so neither hides the word closing the body.
+                    "if false; then " + cd + " # note\nfi\n{push}",
+                    "for d in; do " + cd + "; true # it's\ndone\n{push}",
+                    "if false; then " + cd + "; echo a#b\nfi\n{push}",
+                    "if false; then " + cd + "; [ $# -gt 0 ]\nfi\n{push}"):
             cmd = cmd.replace("{push}", "git push origin x")
             self.assertEqual(self.pushed_in(cmd), ["forge"], cmd)
             self.assertEqual(hook.detect_action(cmd, self.forge), "git_push", cmd)
