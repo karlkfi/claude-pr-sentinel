@@ -288,10 +288,10 @@ PRIOR_REPORT=""
 PRIOR_REPORT_READ=0
 PRIOR_REPORT_AGE=""
 
-# owner / repo / number for the GraphQL queue query, parsed once from the PR
-# URL that `gh pr view` returns (the watcher's own PR argument may be a bare
-# number, which GraphQL cannot address).
-QUEUE_OWNER="" QUEUE_REPO="" QUEUE_NUM=""
+# host / owner / repo / number, parsed once from the PR URL that `gh pr view`
+# returns (the watcher's own PR argument may be a bare number, which names none
+# of them).
+PR_HOST="" QUEUE_OWNER="" QUEUE_REPO="" QUEUE_NUM=""
 # What `gh pr view` fills, empty until a read succeeds: never the environment's.
 STATE="" MERGE="" BASE="" HEAD_SHA="" PR_URL="" IS_DRAFT=""
 
@@ -345,6 +345,14 @@ gh_pr_state() {
 		-q '[.state, .mergeStateStatus, .baseRefName, .headRefOid, .url, .isDraft] | @tsv'
 }
 
+# `gh api` against the PR's own host. Unlike `gh pr view`, it takes no host from
+# the directory: with two hosts logged in it asks github.com, which would send
+# an Enterprise repository's name there. No host read yet is a failed call.
+gh_api() {
+	[[ -n "$PR_HOST" ]] || return 1
+	gh api "$@" --hostname "$PR_HOST"
+}
+
 # Whether the PR currently holds a merge-queue entry. `gh pr view` exposes no
 # queue field (mergeQueueEntry is GraphQL-only), so this is a query outside
 # `gh pr view`/`gh pr checks` — a second API call per poll, still
@@ -352,7 +360,7 @@ gh_pr_state() {
 # UNKNOWN, and the caller must not act on it.
 gh_queue_entry() {
 	# shellcheck disable=SC2016  # $owner/$name/$number are GraphQL variables, not shell
-	gh api graphql \
+	gh_api graphql \
 		-F owner="$QUEUE_OWNER" -F name="$QUEUE_REPO" -F number="$QUEUE_NUM" \
 		-f query='query($owner: String!, $name: String!, $number: Int!) {
 			repository(owner: $owner, name: $name) {
@@ -369,7 +377,7 @@ gh_queue_entry() {
 # login, never the event's free-form text.
 gh_dequeue_actor() {
 	# shellcheck disable=SC2016  # $owner/$name/$number are GraphQL variables, not shell
-	gh api graphql \
+	gh_api graphql \
 		-F owner="$QUEUE_OWNER" -F name="$QUEUE_REPO" -F number="$QUEUE_NUM" \
 		-f query='query($owner: String!, $name: String!, $number: Int!) {
 			repository(owner: $owner, name: $name) {
@@ -503,7 +511,7 @@ gh_checks_fetch() {
 # name comes from a workflow file a fork's pull request can edit. `check-suites`
 # would see the same runs, but also an empty suite an installed app leaves open.
 gh_unfinished_runs() {
-	gh api "repos/${QUEUE_OWNER}/${QUEUE_REPO}/actions/runs?head_sha=${HEAD_SHA}&per_page=100" \
+	gh_api "repos/${QUEUE_OWNER}/${QUEUE_REPO}/actions/runs?head_sha=${HEAD_SHA}&per_page=100" \
 		-q '[.workflow_runs[] | select(.status != "completed")] | length'
 }
 
@@ -512,8 +520,7 @@ gh_unfinished_runs() {
 # turn each `ready` into a timeout. `ready` says it could not check instead.
 read_unfinished_runs() {
 	local out
-	[[ -n "$QUEUE_OWNER" && -n "$HEAD_SHA" ]] || return 0
-	if out=$(gh_unfinished_runs 2>/dev/null) && [[ "$out" =~ ^[0-9]+$ ]]; then
+	if [[ -n "$HEAD_SHA" ]] && out=$(gh_unfinished_runs 2>/dev/null) && [[ "$out" =~ ^[0-9]+$ ]]; then
 		RUNS_UNFINISHED="$out"
 	else
 		RUNS_UNREAD=1
@@ -529,17 +536,14 @@ runs_unread_note() {
 	echo "row yet is not ruled out. Confirm with: gh run list --commit ${HEAD_SHA}"
 }
 
-# Extract a GitHub Actions run id from a check link like
-# https://github.com/o/r/actions/runs/123456/job/789. Empty if none.
-run_id_from_link() {
-	printf '%s\n' "$1" | sed -n 's#.*/actions/runs/\([0-9][0-9]*\).*#\1#p' | head -n1
-}
-
-# Turn the same link into the run's REST path, `repos/<owner>/<repo>/actions/
-# runs/<id>`. Taking owner/repo from the link keeps the lookup correct for a PR
-# in another repo (the watcher accepts a full PR URL). Empty when the link is
-# not an Actions run — an external status check has no run behind it.
+# Turn a check link like https://github.com/o/r/actions/runs/123456/job/789
+# into the run's REST path, `repos/<owner>/<repo>/actions/runs/<id>`. Taking
+# owner/repo from the link keeps the lookup correct for a PR in another repo (the
+# watcher accepts a full PR URL). Empty when the link is not an Actions run — an
+# external status check has no run behind it — or is on another host than the
+# PR: asking the PR's host would name that host's repository to it.
 run_api_path_from_link() {
+	[[ "$1" == "https://${PR_HOST}/"* ]] || return 0
 	printf '%s\n' "$1" \
 		| sed -n 's#^https://[^/]*/\([^/]*\)/\([^/]*\)/actions/runs/\([0-9][0-9]*\).*#repos/\1/\2/actions/runs/\3#p' \
 		| head -n1
@@ -564,7 +568,7 @@ failures_absorbed() {
 		[[ -z "$path" ]] && return 1
 		case " $seen " in *" $path "*) continue ;; esac
 		seen="$seen $path"
-		conclusion=$(gh api "$path" -q '.conclusion' 2>/dev/null || true)
+		conclusion=$(gh_api "$path" -q '.conclusion' 2>/dev/null || true)
 		[[ "$conclusion" == "success" ]] || return 1
 		resolved=$(( resolved + 1 ))
 	done <<<"$links"
@@ -600,7 +604,7 @@ fmt_age() {
 # human-writable text this plugin does not surface.
 base_run_state() {
 	local repo="$1" wf="$2" out conclusion run_id sha file age
-	out=$(gh api \
+	out=$(gh_api \
 		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&event=push&status=completed&per_page=1" \
 		-q '.workflow_runs[] | [.conclusion, (.id|tostring), .head_sha, .path, ((now - (.created_at|fromdateiso8601))|floor|tostring)] | @tsv' \
 		2>/dev/null || true)
@@ -632,7 +636,7 @@ base_run_state() {
 # watcher — only the difference.
 base_run_duration() {
 	local repo="$1" wf="$2" out
-	out=$(gh api \
+	out=$(gh_api \
 		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&event=push&status=success&per_page=1" \
 		-q '.workflow_runs[] | ((.updated_at | fromdateiso8601) - (.run_started_at | fromdateiso8601))' \
 		2>/dev/null || true)
@@ -665,7 +669,7 @@ resolve_expected_duration() {
 	EXPECTED_FOR="$paths"
 	while IFS= read -r path; do
 		[[ -z "$path" ]] && continue
-		wf_id=$(gh api "$path" -q '.workflow_id' 2>/dev/null || true)
+		wf_id=$(gh_api "$path" -q '.workflow_id' 2>/dev/null || true)
 		[[ "$wf_id" =~ ^[0-9]+$ ]] || continue
 		d=$(base_run_duration "${path%/actions/runs/*}" "$wf_id") || continue
 		(( d > longest )) && longest="$d"
@@ -697,12 +701,12 @@ base_failures_only() {
 		[[ -z "$link" ]] && continue
 		path=$(run_api_path_from_link "$link")
 		if [[ -z "$path" ]]; then
-			BASE_UNRESOLVED="a failing check has no GitHub Actions run behind it"
+			BASE_UNRESOLVED="a failing check has no GitHub Actions run behind it on this PR's host"
 			return 1
 		fi
 		case " $seen " in *" $path "*) continue ;; esac
 		seen="$seen $path"
-		wf_id=$(gh api "$path" -q '.workflow_id' 2>/dev/null || true)
+		wf_id=$(gh_api "$path" -q '.workflow_id' 2>/dev/null || true)
 		if [[ ! "$wf_id" =~ ^[0-9]+$ ]]; then
 			BASE_UNRESOLVED="a failing check's workflow id could not be read"
 			return 1
@@ -763,7 +767,7 @@ head_contains() {
 	[[ "$repo" == repos/*/* ]] || return 2
 	[[ "$sha" =~ ^[0-9a-f]{7,40}$ ]] || return 2
 	[[ "${HEAD_SHA:-}" =~ ^[0-9a-f]{7,40}$ ]] || return 2
-	out=$(gh api "${repo}/compare/${sha}...${HEAD_SHA}" \
+	out=$(gh_api "${repo}/compare/${sha}...${HEAD_SHA}" \
 		-q '[.status, (.merge_base_commit.sha // "")] | @tsv' \
 		2>/dev/null || true)
 	IFS=$'\t' read -r status mb <<<"$out"
@@ -799,7 +803,7 @@ FORK_WALK_COMPARES=5
 fork_point_state() {
 	local repo="$1" wf="$2" mb="$3" out conclusion run_id sha file verdict
 	local rc compares=0
-	out=$(gh api \
+	out=$(gh_api \
 		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&event=push&status=completed&head_sha=${mb}&per_page=1" \
 		-q '.workflow_runs[] | [.conclusion, (.id|tostring), .head_sha, .path] | @tsv' \
 		2>/dev/null || true)
@@ -812,7 +816,7 @@ fork_point_state() {
 			return 0
 		fi
 	fi
-	out=$(gh api \
+	out=$(gh_api \
 		"${repo}/actions/workflows/${wf}/runs?branch=${BASE}&event=push&status=completed&per_page=20" \
 		-q '.workflow_runs[] | [.conclusion, (.id|tostring), .head_sha, .path] | @tsv' \
 		2>/dev/null || true)
@@ -839,7 +843,7 @@ fork_point_state() {
 pr_run_tested_the_fix() {
 	local out event age
 	[[ -n "$BASE_GREEN_PR_RUN" && "$BASE_GREEN_AGE" =~ ^[0-9]+$ ]] || return 1
-	out=$(gh api "$BASE_GREEN_PR_RUN" \
+	out=$(gh_api "$BASE_GREEN_PR_RUN" \
 		-q '[.event, ((now - (.created_at|fromdateiso8601))|floor|tostring)] | @tsv' \
 		2>/dev/null || true)
 	IFS=$'\t' read -r event age <<<"$out"
@@ -1005,7 +1009,10 @@ checks_not_read() {
 # Keeps the TAIL (failures surface at the end) and notes truncation.
 log_excerpt() {
 	local run_id="$1" raw stripped size
-	raw=$(gh run view "$run_id" --log-failed 2>/dev/null || true)
+	# Without `--repo`, gh looks the run up in the directory's own repository.
+	raw=$(gh run view "$run_id" \
+		--repo "${PR_HOST}/${QUEUE_OWNER}/${QUEUE_REPO}" \
+		--log-failed 2>/dev/null || true)
 	if [[ -z "$raw" ]]; then
 		echo "(no failed-step log available for run ${run_id})"
 		return 0
@@ -1116,7 +1123,8 @@ emit_check_failure() {
 	local seen=""
 	while IFS= read -r link; do
 		[[ -z "$link" ]] && continue
-		run_id=$(run_id_from_link "$link")
+		run_id=$(run_api_path_from_link "$link")
+		run_id="${run_id##*/}"
 		[[ -z "$run_id" ]] && continue
 		case " $seen " in *" $run_id "*) continue ;; esac
 		seen="$seen $run_id"
@@ -1767,10 +1775,11 @@ main() {
 		# with one observed it keeps the hands-off stance below.
 		local queue_state="unknown" queue_out
 		if [[ -z "$QUEUE_OWNER" ]] \
-			&& [[ "$PR_URL" =~ ^https://[^/]+/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
-			QUEUE_OWNER="${BASH_REMATCH[1]}"
-			QUEUE_REPO="${BASH_REMATCH[2]}"
-			QUEUE_NUM="${BASH_REMATCH[3]}"
+			&& [[ "$PR_URL" =~ ^https://([^/]+)/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
+			PR_HOST="${BASH_REMATCH[1]}"
+			QUEUE_OWNER="${BASH_REMATCH[2]}"
+			QUEUE_REPO="${BASH_REMATCH[3]}"
+			QUEUE_NUM="${BASH_REMATCH[4]}"
 		fi
 		if [[ -n "$QUEUE_OWNER" ]] && queue_out=$(gh_queue_entry 2>/dev/null); then
 			case "$queue_out" in
