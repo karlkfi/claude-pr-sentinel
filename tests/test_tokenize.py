@@ -172,6 +172,63 @@ WRAPPER_CORPUS = (
     'env FOO=1 gh pr create --fill',
 )
 
+# Q91: wrappers that are programs, each run for real where it is installed.
+# `command time` is the program; a bare `time` is bash's reserved word.
+PROGRAM_CORPUS = (
+    'nice git push origin feat',
+    'nice -n 5 git push origin feat',
+    'nice -n5 git push origin feat',
+    'nice -5 git push origin feat',
+    'nice -n 5 -n 3 git push origin feat',
+    'nice -n 5 gh pr checks 1 --watch',
+    'nice FOO=1 git push origin feat',
+    'nice',
+    'timeout 5 git push origin feat',
+    'timeout 5 gh run watch 5 --exit-status',
+    'timeout 5 gh pr create --fill',
+    'timeout -- 5 git push origin feat',
+    'timeout 5 -- git push origin feat',
+    'timeout -k 1 5 gh run watch 5',
+    'timeout -s KILL 5 gh run watch 5',
+    'timeout -sKILL -k1 5 gh run watch 5',
+    'timeout -fps TERM 5 gh run watch 5',
+    'timeout -vk 1 5 gh run watch 5',
+    'timeout 5 FOO=1 gh run watch 5',
+    'timeout 5',
+    'FOO=1 timeout 5 git push origin feat',
+    'if true; then timeout 5 git push origin feat; fi',
+    'stdbuf -oL gh run watch 5',
+    'stdbuf -o L -eL gh run watch 5',
+    'stdbuf -i 0 git push origin feat',
+    'command time git push origin feat',
+    'command time -p gh run watch 5',
+    'command time -o /dev/null gh run watch 5',
+    'command time -ao /dev/null git push origin feat',
+    'nice timeout 5 gh run watch 5',
+    'nohup timeout 5 nice -n 5 env FOO=1 git push origin feat',
+)
+# Long options, which the BSD builds of these programs do not take.
+GNU_CORPUS = (
+    'nice --adjustment 5 git push origin feat',
+    'nice --adjustment=5 git push origin feat',
+    'nice --adj 5 git push origin feat',
+    'nice --help git push origin feat',
+    'timeout --signal KILL 5 gh run watch 5',
+    'timeout --sig KILL 5 gh run watch 5',
+    'timeout --kill-after=1 5 gh run watch 5',
+    'timeout --k 1 5 gh run watch 5',
+    'timeout --foreground --preserve-status 5 gh run watch 5',
+    'timeout --help 5 gh run watch 5',
+    'timeout --vers 5 gh run watch 5',
+    'stdbuf --output L gh run watch 5',
+    'stdbuf --o L --error=L gh run watch 5',
+    'stdbuf --version gh run watch 5',
+    'command time --output /dev/null git push origin feat',
+    'command time --form %e git push origin feat',
+    'command time -f %e git push origin feat',
+    'command time --version git push origin feat',
+)
+
 # Q87: a function body runs only when the function is called.
 FUNCTION_CORPUS = (
     'function f { gh pr checks 1 --watch; }',
@@ -255,11 +312,12 @@ class ReservedWordsAgainstBash(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def ran(self, command):
-        """The stubbed commands bash runs for `command`, as 'git push …'."""
+    def ran(self, command, programs='/usr/bin'):
+        """The stubbed commands bash runs for `command`, as 'git push …'.
+        `programs` is a directory searched before the system's."""
         open(self.log, 'w').close()
         subprocess.run(
-            ['env', '-i', 'PATH=%s:/usr/bin:/bin' % self.stubs,
+            ['env', '-i', 'PATH=%s:%s:/usr/bin:/bin' % (self.stubs, programs),
              'STUB_LOG=' + self.log, self.bash, '--norc', '--noprofile',
              '-c', command],
             cwd=self.forge, capture_output=True, timeout=10)
@@ -269,18 +327,44 @@ class ReservedWordsAgainstBash(unittest.TestCase):
     def test_the_classifiers_see_what_bash_runs(self):
         for command in (RESERVED_CORPUS + WRAPPER_CORPUS + FUNCTION_CORPUS
                         + ('git push origin feat',)):
-            ran = self.ran(command)
-            pushed = any(r.startswith('git push') for r in ran)
-            created = any(r.startswith('gh pr create') for r in ran)
-            watched = any(r.startswith('gh run watch') or
-                          (r.startswith('gh pr checks') and '--watch' in r)
-                          for r in ran)
-            want = 'pr_create' if created else 'git_push' if pushed else None
-            self.assertEqual(hook.detect_action(command, self.forge), want,
-                             '%r ran %r' % (command, ran))
-            self.assertEqual(guard.is_pr_create(command), created, repr(command))
-            self.assertEqual(guard.classify_poll(command) in _WATCHES, watched,
-                             '%r ran %r' % (command, ran))
+            self.assert_agrees(command, self.ran(command))
+
+    def link_programs(self, gnu):
+        """A directory holding each wrapper program installed here, and their
+        names: the system's own build, or with `gnu` the one taking long
+        options, which Homebrew installs as `gnice` beside macOS's `nice`."""
+        programs, found = tempfile.mkdtemp(dir=self._tmp.name), set()
+        for name in ('nice', 'timeout', 'stdbuf', 'time'):
+            for path in filter(None, map(shutil.which, (name, 'g' + name))):
+                if gnu and subprocess.run([path, '--version'],
+                                          capture_output=True).returncode:
+                    continue
+                os.symlink(path, os.path.join(programs, name))
+                found.add(name)
+                break
+        return programs, found
+
+    def test_the_classifiers_see_what_a_program_wrapper_runs(self):
+        for corpus, gnu in ((PROGRAM_CORPUS, False), (GNU_CORPUS, True)):
+            programs, found = self.link_programs(gnu)
+            self.assertTrue(gnu or 'nice' in found)
+            for command in corpus:
+                needs = {'nice', 'timeout', 'stdbuf', 'time'} & set(command.split())
+                if needs <= found:
+                    self.assert_agrees(command, self.ran(command, programs))
+
+    def assert_agrees(self, command, ran):
+        pushed = any(r.startswith('git push') for r in ran)
+        created = any(r.startswith('gh pr create') for r in ran)
+        watched = any(r.startswith('gh run watch') or
+                      (r.startswith('gh pr checks') and '--watch' in r)
+                      for r in ran)
+        want = 'pr_create' if created else 'git_push' if pushed else None
+        self.assertEqual(hook.detect_action(command, self.forge), want,
+                         '%r ran %r' % (command, ran))
+        self.assertEqual(guard.is_pr_create(command), created, repr(command))
+        self.assertEqual(guard.classify_poll(command) in _WATCHES, watched,
+                         '%r ran %r' % (command, ran))
 
     def test_noise_bash_runs_nothing_for(self):
         for command in RESERVED_NOISE:
@@ -312,18 +396,47 @@ class WrapperOptions(unittest.TestCase):
                         'env -iu X git push', 'env --unset X git push',
                         'env --unset=X git push', 'exec -cla x git push',
                         'command -- git push', '/usr/bin/env git push',
-                        'env -a x git push', 'env --argv0 x git push'):
+                        'env -a x git push', 'env --argv0 x git push',
+                        'env --uns X git push', 'gtimeout 5 git push',
+                        '/usr/bin/time -l git push', 'nice --5 git push',
+                        # From sudo's manual: running it needs a password.
+                        'sudo git push', 'sudo -u root git push',
+                        'sudo -uroot git push', 'sudo -nu root git push',
+                        'sudo -EH -g wheel git push', 'sudo -h host git push',
+                        'sudo -p prompt -C 3 -T 60 git push',
+                        'sudo -r role -t type git push', 'sudo -k git push',
+                        'sudo --user root git push', 'sudo --user=root git push',
+                        'sudo --us root git push', 'sudo --preserve-env git push',
+                        'sudo --preserve-env=HOME git push', 'sudo -- git push',
+                        'sudo -s git push', 'sudo nice -n 5 git push',
+                        'sudo --group x --host x --prompt x git push',
+                        'sudo --close-from 3 --command-timeout 9 git push',
+                        'sudo --role x --type x git push',
+                        'env -L x git push', 'env -P x git push',
+                        'env -U x git push', 'stdbuf -e L git push',
+                        'stdbuf --error L --input 0 git push',
+                        'gtime -f x --format x --output x git push'):
             self.assertEqual(self.strip(command), ['git', 'push'], command)
 
     def test_env_assignments_stay_in_front(self):
         self.assertEqual(self.strip('A=1 env B=2 nohup git push'),
                          ['A=1', 'B=2', 'git', 'push'])
+        self.assertEqual(self.strip('sudo -u root B=2 git push'),
+                         ['B=2', 'git', 'push'])
 
     def test_a_wrapper_running_nothing_namable_leaves_no_command(self):
         for command in ('command -v git push', 'command -pV git',
                         'env -C dir git push', 'env --chdir=dir git push',
                         'env -S git_push', 'exec', 'env FOO=1',
-                        'env cd x', 'nohup exec git push'):
+                        'env cd x', 'nohup exec git push', 'timeout 5 cd x',
+                        'sudo cd x', 'env --help git push', 'timeout 5',
+                        'sudo -l git push', 'sudo -e git push',
+                        'sudo --list git push', 'sudo --edit git push',
+                        'sudo -D dir git push', 'sudo --chdir=dir git push',
+                        'sudo -R dir git push', 'sudo --chroot=dir git push',
+                        'env --split-string=x git push',
+                        'nohup --version git push',
+                        'sudo -i git push', 'sudo --login git push'):
             self.assertFalse(
                 [w for w in self.strip(command) if '=' not in w], command)
 
@@ -347,7 +460,7 @@ class CallersAgree(unittest.TestCase):
         'while true; do gh pr checks; sleep 5; done',
         'gh pr create -t "a\nb"',
         'echo "git push origin main" > note.txt',
-    ) + RESERVED_CORPUS + WRAPPER_CORPUS + FUNCTION_CORPUS
+    ) + (RESERVED_CORPUS + WRAPPER_CORPUS + PROGRAM_CORPUS + FUNCTION_CORPUS)
 
     def test_the_two_entry_points_tokenize_alike(self):
         for command in self.CORPUS:
