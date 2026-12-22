@@ -1808,9 +1808,18 @@ class ReplacedPrs(unittest.TestCase):
         self.assertEqual(guard.pr_create_replaced(cmd), {7, 8})
 
     def test_a_body_file_is_not_read(self):
+        """The file names both PRs, so a guard that opened it would let the
+        create through. The same text in `--body` does, as the control."""
+        text = "Replaces #7 and #8 with one PR.\n"
+        body = self.s.root / "notes.md"
+        body.write_text(text, encoding="utf-8")
         self.assertEqual(
-            guard.pr_create_replaced("gh pr create --body-file Replaces#7.md"),
-            set())
+            self.s.guard(f'gh pr create --title t --body "{text}"'), "")
+        for name in ("notes.md", str(body)):
+            for flag in ("--body-file", "-F"):
+                cmd = f"gh pr create --title t {flag} {name}"
+                self.assertIn('"permissionDecision": "deny"',
+                              self.s.guard(cmd), cmd)
 
     def test_text_outside_the_create_does_not_count(self):
         self.assertEqual(guard.pr_create_replaced(
