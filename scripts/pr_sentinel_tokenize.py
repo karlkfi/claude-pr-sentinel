@@ -132,11 +132,11 @@ RESERVED_PREFIX = frozenset((
     '!', '{', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', 'time',
     'coproc', 'function'))
 
-# The prefixes after which the command may never run (a branch not taken, a
-# loop body run zero times, a function body only defined) or runs in a
-# subshell (`coproc`), so a `cd` there does not say where the next command
-# runs.
-UNSURE_PREFIX = frozenset(('then', 'elif', 'else', 'do', 'coproc', 'function'))
+# Words that open a compound command, the ones that close it, and the ones that
+# start a new branch or loop body inside it.
+_OPENS = frozenset(('{', 'if', 'while', 'until', 'for', 'select', 'case'))
+_CLOSES = frozenset(('}', 'fi', 'done', 'esac'))
+_BRANCHES = frozenset(('then', 'elif', 'else', 'do'))
 
 
 def split_reserved(argv):
@@ -149,6 +149,8 @@ def split_reserved(argv):
         i += 1
         if word == 'function':
             i += 1
+        elif word == 'coproc' and _OPENS.intersection(argv[i + 1:i + 2]):
+            i += 1               # `coproc NAME { …; }`
         elif word == 'time':
             while i < len(argv) and argv[i] in ('-p', '--'):
                 i += 1
@@ -346,7 +348,7 @@ def simple_commands(command, lenient=False):
     `lenient` picks what an unbalanced quote costs: False returns `[]` so the
     caller defers on the whole string, True retries line by line.
     """
-    return [argv for _, argv in joined_commands(command, lenient)]
+    return [argv for _, _, argv in joined_commands(command, lenient)]
 
 
 def _join(token):
@@ -358,11 +360,64 @@ def _join(token):
     return token if token in ('&&', '||') else ''
 
 
+class _Bodies:
+    """The compound commands open around each simple command, innermost last:
+    0 for one that runs whenever it is reached, a fresh number for each body
+    that may not run, None for one that runs elsewhere — a function's, wherever
+    it is called, or a `coproc`'s, in a subshell."""
+
+    def __init__(self):
+        self.stack = []
+        self.count = 0
+        self.defining = False   # `function f` read, its body still to open
+
+    def open(self, unsure):
+        self.count += 1
+        self.stack.append(self.count if unsure else 0)
+
+    def branch(self):
+        """Start the next branch of the innermost compound command."""
+        if self.stack[-1:] != [None]:
+            del self.stack[-1:]
+            self.open(True)
+
+    def enter(self, join, argv):
+        """The body `argv` sits in, after the reserved words that open it."""
+        i = 0
+        while i < len(argv) and argv[i] in _CLOSES:
+            del self.stack[-1:]
+            i += 1
+        prefix, rest = split_reserved(argv[i:])
+        elsewhere, self.defining = self.defining, False
+        for word in prefix + rest[:1]:
+            if word in ('function', 'coproc'):
+                elsewhere = True
+            elif word in _BRANCHES:
+                self.branch()
+            elif word in _OPENS and elsewhere:
+                self.stack.append(None)
+            elif word in _OPENS:
+                self.open(join or word == 'case')
+        self.defining = not rest and prefix[-2:-1] == ['function']
+        if elsewhere or None in self.stack:
+            return None
+        return tuple(body for body in self.stack if body)
+
+
+def left_body(moved_in, body):
+    """Whether a command in `body` is outside `moved_in`, the body a `cd` ran
+    in, so it may run without that `cd` having done so."""
+    return (body or ())[:len(moved_in)] != moved_in
+
+
 def joined_commands(command, lenient=False):
-    """`simple_commands`, each as (join, argv): '&&' or '||' when the command
-    is the right side of one, else ''. A redirect's target is split off as a
-    group of its own and keeps the join of the command it belongs to, and a
-    newline after `&&` or `||` continues the list, as in bash."""
+    """`simple_commands`, each as (join, body, argv). `join` is '&&' or '||'
+    when the command is the right side of one, else ''. A redirect's target is
+    split off as a group of its own and keeps the join of the command it
+    belongs to, and a newline after `&&` or `||` continues the list, as in bash.
+    `body` names the branches and loop bodies the command sits in, outermost
+    first, `()` for none, or is None in a function's or `coproc`'s body, whose
+    `cd` does not move the shell that runs the next command."""
     try:
         tokens = lex(command)
     except ValueError:
@@ -370,17 +425,22 @@ def joined_commands(command, lenient=False):
             return []
         tokens = lex_by_line(command)
     groups, cur, join = [], [], ''
+    bodies, body, target = _Bodies(), (), False
     for token in strip_uncalled_functions(strip_heredoc_bodies(tokens)):
         if not _is_operator(token):
             cur.append(token)
             continue
         flushed = bool(cur)
         if cur:
-            groups.append((join, cur))
+            body = body if target else bodies.enter(join, cur)
+            groups.append((join, body, cur))
             cur = []
+        if ';;' in token or ';&' in token:
+            bodies.branch()      # the next arm of a `case`
         kind = _join(token)
+        target = kind is None
         if kind is not None and (flushed or kind or token.strip('\n')):
             join = kind
     if cur:
-        groups.append((join, cur))
+        groups.append((join, body if target else bodies.enter(join, cur), cur))
     return groups

@@ -243,14 +243,28 @@ class ReservedWordCdUnit(unittest.TestCase):
     def test_a_cd_that_always_runs_moves_the_create(self):
         for cmd in ("if cd /b; then gh pr create; fi",
                     "{ cd /b; }; gh pr create",
-                    "while cd /b; do gh pr create; break; done"):
+                    "while cd /b; do gh pr create; break; done",
+                    # Q97: the create runs only if its body did, `cd` included.
+                    "if c; then cd /b; gh pr create; fi",
+                    "case x in x) cd /b; gh pr create;; esac",
+                    "c && { :; cd /b; gh pr create; }"):
             self.assertEqual(guard.pr_create_cwd("/a", cmd), "/b", cmd)
 
     def test_a_cd_that_may_not_run_names_nowhere(self):
         for cmd in ("if c; then cd /b; fi; gh pr create",
                     "if c; then :; else cd /b; fi; gh pr create",
                     "for d in x; do cd /b; done; gh pr create",
-                    "function f { cd /b; }; f; gh pr create"):
+                    "function f { cd /b; }; f; gh pr create",
+                    # Q97: a `cd` later in the body carries no reserved word.
+                    "if c; then :; cd /b; fi; gh pr create",
+                    "if c; then :; cd /b; else gh pr create; fi",
+                    "for d in x; do :; cd /b; done; gh pr create",
+                    "c && { :; cd /b; }; gh pr create",
+                    "case x in y) cd /b;; esac; gh pr create",
+                    "case x in y) cd /b;; x) gh pr create;; esac",
+                    "case x in y) cd /b;& z) gh pr create;; esac",
+                    "function f { :; cd /b; }; f; gh pr create",
+                    "coproc if c; then :; cd /b; gh pr create; fi"):
             self.assertIsNone(guard.pr_create_cwd("/a", cmd), cmd)
 
     def test_a_cd_in_a_function_never_called_does_not_move(self):
