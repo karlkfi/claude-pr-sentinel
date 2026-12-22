@@ -211,7 +211,7 @@ When the session tries to end its turn with an unwatched open PR, it **blocks th
 | Session state at end of turn (Stop) | Hook action |
 | --- | --- |
 | opened a PR this session (or watched one), **no** live watcher, PR not handed off | **block once** — launch the watcher for `#N` |
-| the watcher has reported the **same** terminal event twice (`check_failure`, `conflict`, `behind`, `dequeued`, or `base_fixed` at the same head commit — or a `timeout` that followed a `base_failure` notice, or a `repeat_failure` or `repeat_report` notice, which counts as the event that notice names), with no failed check gone from the later report (one that only *grew* still counts) | **allow + warn** — nothing has been pushed, so stop nagging; a non-blocking notice naming the event keeps the PR visible |
+| the watcher has reported the **same** terminal event twice (`check_failure`, `conflict`, `behind`, `dequeued`, or `base_fixed` at the same head commit — or a `timeout` that followed a `base_failure` notice, or a `repeat_failure` or `repeat_report` notice, which counts as the event that notice names), with no failed check gone from the later report (one that only *grew* still counts), and **no `git push`** has run in this session since the latest report arrived | **allow + warn** — nothing has been pushed, so stop nagging; a non-blocking notice naming the event keeps the PR visible |
 | the watcher's **latest** report is a heal event — `conflict`, `behind`, `base_fixed`, `dequeued`, or a `timeout` that followed a `base_failure` notice — and **no `git push`** has run in this session since that report arrived | **allow + warn** — the heal is usually committed and waiting on the project's gate, so a relaunch would only re-report it; `check_failure` is not on this list and still needs two reports |
 | the hook already blocked over this PR once and **no watcher has been launched since** | **allow + warn** — the ask was made and not acted on; repeating it cannot help a session that has no move here |
 | a launched watcher hasn't reported completion yet (still running) | silent (already covered) |
@@ -228,6 +228,7 @@ When the session tries to end its turn with an unwatched open PR, it **blocks th
 
 The three dampening rows are what stop a livelock when nothing is moving.
 The first covers a watcher that keeps reporting the same thing: every event it covers asks the session to change the PR and push, so a second report at the *same head commit* proves nothing was pushed in between.
+A `git push` after that report puts a new head up that nothing watches, so the hook blocks again and asks for a watcher.
 The failed checks are compared as a set — GitHub's ordering is not stable between polls, so two reports of one unchanged state can list the same checks in different orders.
 The second spares a heal event that second report: the session's own transcript showing no `git push` since the first stands in for the unmoved head.
 Any Bash command carrying `git … push` counts — behind `timeout` or `sudo`, inside `bash -c`, a deletion or a failed push included — so a doubtful case blocks.

@@ -476,6 +476,10 @@ It respects `stop_hook_active` — a stop that is itself the continuation of a p
 But a watcher wake-up starts a *new* stop-chain, so a PR whose reported state does not move would re-block on every relaunch: act → push → relaunch silently assumes the next move exists in-session.
 To bound that, the hook **dampens**.
 It reads each terminal report's signature — the event name, the head commit (`Head SHA:`), and the failed-check set where there is one, all from the report's header region so a forged copy in a CI-log excerpt can't drive it, and from the event marker *forward* so an earlier `base_failure` notice in the same file can't lend it stale fields — and once two runs report the same event at the same SHA with no failure gone from the later set (any real progress would have moved the SHA), it allows the stop, emitting a non-blocking `systemMessage` so the PR stays visible.
+The second report proves nothing about what came after it, so a `git push` since the latest report arrived ends the dampening, for `check_failure` as well as the heal events: the new head has no watcher.
+That cannot loop while the hook can read the reports: the block it earns either gets a watcher, whose next readable report postdates the push, or is never repeated (see [below](#the-ask-the-session-cannot-act-on)).
+Where a relaunched watcher's report cannot be read, the older one stays the latest and each relaunch earns another block.
+Any push in the session counts, including one to another PR's branch, so a session working two PRs can be asked again about the one that is stuck.
 One block to try; no livelock; never a *silent* walk-away.
 
 A heal event — `conflict`, `behind`, `base_fixed`, `dequeued`, or the `base_failure`-then-`timeout` signature — dampens on its **first** report, provided no Bash call in the transcript has run `git push` since that report's completion notification.

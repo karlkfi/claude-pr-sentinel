@@ -1568,6 +1568,40 @@ class NeedsWatcherLogic(unittest.TestCase):
         self.assertEqual(b, {"42"})
         self.assertEqual(d, {})
 
+    # -- a push after the repeat ends the dampening ---------------------------
+
+    def _repeats(self):
+        return (("conflict", conflict_report()),
+                ("check_failure", check_failure_report()),
+                ("base_failure", self._base_failure_timeout()))
+
+    def test_a_push_after_two_identical_reports_blocks(self):
+        # The repeat proves nothing moved between the runs, not after them.
+        for event, report in self._repeats():
+            with self.subTest(event=event):
+                b, d = analyze(self._two_reports(report, report, then=pushed()))
+                self.assertEqual(b, {"42"})
+                self.assertEqual(d, {})
+
+    def test_a_push_before_the_second_report_still_dampens(self):
+        # That push did not move this PR's head, as the second report shows.
+        for event, report in self._repeats():
+            with self.subTest(event=event):
+                entries = self._two_reports(report, report)
+                at = max(i for i, e in enumerate(entries)
+                         if e["type"] == "queue-operation")
+                b, d = analyze(entries[:at] + pushed() + entries[at:])
+                self.assertEqual(b, set())
+                self.assertEqual(d, {"42": event})
+
+    def test_a_push_after_two_reports_is_asked_about_once(self):
+        for event, report in self._repeats():
+            with self.subTest(event=event):
+                b, d = analyze(self._two_reports(
+                    report, report, then=[*pushed(), stop_block_record(42)]))
+                self.assertEqual(b, set())
+                self.assertEqual(d, {"42": hook.REPEAT_ASK})
+
     # -- a heal event dampens on one report while nothing is pushed (Q66) ----
 
     def _one_report(self, report, then=()):
