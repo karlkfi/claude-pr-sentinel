@@ -99,13 +99,25 @@ class DryRun(unittest.TestCase):
         self.assertTrue(read_flag(self.root / "inst/ws/local_b.json"))
 
     def test_unknown_schema_is_clean_noop(self):
+        """`--apply --all` as well, since a dry run writes nothing whatever it
+        recognises. Compared as bytes: a rewrite that keeps the data still
+        reformats the file."""
         build_store(self.root, {
-            "inst/ws/local_x.json": {"somethingElse": True},
+            "inst/ws/local_x.json": '{"somethingElse":  true}',
             "inst/ws/local_y.json": "{not json",
+            "inst/ws/local_z.json": '{"autoFixEnabled":  "true"}',
         })
-        proc = run(self.root)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("No files matching the expected schema", proc.stdout)
+
+        def contents():
+            return {p: p.read_bytes()
+                    for p in self.root.rglob("*") if p.is_file()}
+
+        before = contents()
+        for args in ((), ("--apply", "--all")):
+            proc = run(self.root, *args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("No files matching the expected schema", proc.stdout)
+            self.assertEqual(before, contents(), args)
 
     def test_missing_store_errors(self):
         proc = run(self.root / "does-not-exist")
