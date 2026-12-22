@@ -259,6 +259,25 @@ FUNCTION_CORPUS = (
     'f() { gh run watch 5; }; git push origin feat',
 )
 
+# A comment starts at a `#` opening a word and ends before its newline.
+COMMENT_CORPUS = (
+    'true # note\ngit push origin feat',
+    "# it's a note\ngit push origin feat",
+    'true # note\ngh run watch 5',
+    'if true; then true # note\nfi\ngh pr create --fill',
+    'if true # note\nthen gh pr checks 1 --watch\nfi',
+    'cat > /dev/null <<EOF # note\nbody\nEOF\ngit push origin feat',
+    'cat > /dev/null <<EOF\n# heading\nEOF\ngit push origin feat',
+    'echo a#b; git push origin feat',
+    'echo $#; gh run watch 5',
+    'echo ${HOME#/}; git push origin feat',
+    "echo ''#b; git push origin feat",
+    'true;# note; gh run watch 5',
+    'true # git push origin feat',
+    '# gh run watch 5',
+    'git push origin feat # gh pr create --fill',
+)
+
 # Strings bash runs nothing for — a syntax error, or a quoted word it looks up
 # as a command — that still classify. The lexer has dropped the quotes and
 # never sees the syntax, so these nudge: noise, never a missed push.
@@ -326,7 +345,7 @@ class ReservedWordsAgainstBash(unittest.TestCase):
 
     def test_the_classifiers_see_what_bash_runs(self):
         for command in (RESERVED_CORPUS + WRAPPER_CORPUS + FUNCTION_CORPUS
-                        + ('git push origin feat',)):
+                        + COMMENT_CORPUS + ('git push origin feat',)):
             self.assert_agrees(command, self.ran(command))
 
     def link_programs(self, gnu):
@@ -460,7 +479,8 @@ class CallersAgree(unittest.TestCase):
         'while true; do gh pr checks; sleep 5; done',
         'gh pr create -t "a\nb"',
         'echo "git push origin main" > note.txt',
-    ) + (RESERVED_CORPUS + WRAPPER_CORPUS + PROGRAM_CORPUS + FUNCTION_CORPUS)
+    ) + (RESERVED_CORPUS + WRAPPER_CORPUS + PROGRAM_CORPUS + FUNCTION_CORPUS
+         + COMMENT_CORPUS)
 
     def test_the_two_entry_points_tokenize_alike(self):
         for command in self.CORPUS:
