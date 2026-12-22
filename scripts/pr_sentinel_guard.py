@@ -240,7 +240,17 @@ COMPOUND_OPENERS = frozenset((
     'while', 'until', 'if', 'for', 'select', 'case', '{', 'function'))
 
 
-def inline_override(command):
+def _runs_into_paren(groups):
+    """Whether the simple command heading `groups` (from `joined_commands`) has
+    a `(` after its last word, redirects included. bash rejects that line,
+    unless the word ends in the `$` of a `$(…)` or the `=` of an array."""
+    for _, _, argv, end in groups:
+        if '<' not in end and '>' not in end:
+            return end.startswith('(') and not argv[-1].endswith(('$', '='))
+    return False
+
+
+def inline_override(command, lenient=False):
     """The reason from an inline `PR_SENTINEL_OVERRIDE=<reason>` prefix on any
     simple command in `command`, or ''. Covers the prefix on the poll itself
     (`PR_SENTINEL_OVERRIDE=why gh run watch 5`) and on a later link of a chain
@@ -251,14 +261,18 @@ def inline_override(command):
     hatch — and the one `build_reason` names. Only a real leading assignment
     counts: the name as an argument (`echo PR_SENTINEL_OVERRIDE=x && gh run
     watch`) does not, and neither does an empty value, nor a prefix in front
-    of `while` or `if`, which bash rejects: the deny then stands, and its
-    advice names the form bash runs (Q85)."""
-    for group in simple_commands(command):
+    of `while`, `if` or a subshell, which bash rejects: the deny then stands,
+    and its advice names the form bash runs (Q85). `lenient` is the
+    tokenizer's."""
+    groups = tokenize.joined_commands(command, lenient)
+    for n, (_, _, group, _) in enumerate(groups):
         words = tokenize.split_reserved(group)[1]
         i = 0
         while i < len(words) and _ASSIGNMENT_RE.match(words[i]):
             i += 1
         if i < len(words) and words[i] in COMPOUND_OPENERS:
+            continue
+        if _runs_into_paren(groups[n:]):
             continue
         for word in words[:i]:
             m = _ASSIGNMENT_RE.match(word)
@@ -561,7 +575,7 @@ def pr_create_cwd(cwd, command, lenient=False):
     the session's directory is still the old checkout, and judging from there
     compares another repo's branch against another repo's open PRs."""
     here, moved_in = cwd, ()
-    for _, body, group in tokenize.joined_commands(command, lenient):
+    for _, body, group, _ in tokenize.joined_commands(command, lenient):
         if tokenize.left_body(moved_in, body):
             return None                  # the last `cd` may not have run
         if _is_gh_pr_create(group):

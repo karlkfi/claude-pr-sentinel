@@ -98,7 +98,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import sys
 
 # The guard's own branch predicates, so the override split below is decided by
@@ -299,19 +298,8 @@ GUARD_HINT = {
 
 # The escape hatch leaves no decision record — it makes the guard defer, and a
 # defer is silence — so it is counted from the command the session ran instead.
-# This reads the documented form: a real leading assignment on some simple
-# command, not the name appearing as an argument. The guard's own tokenizer does
-# not split on a newline (Q25), so a prefix on a second line is counted here and
-# was not honoured there; that gap closes when Q25 does.
 _ASSIGNMENT = re.compile(r'\A[A-Za-z_][A-Za-z0-9_]*=')
 _OVERRIDE_ASSIGNMENT = re.compile(r'\APR_SENTINEL_OVERRIDE=\S')
-_OPERATORS = re.compile(r'[;|&\n()]+')
-# A heredoc body is text the command writes, not shell it runs, and a newline
-# inside one otherwise reads as an operator putting the next line's first word
-# in command position. Measured over the local corpus, that counted 3 records
-# as overrides — a commit message about the escape hatch, a `cat >` writing the
-# guard's own source, and a probe script — and no real one.
-_HEREDOC = re.compile(r'''<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?''')
 
 
 def parse_since(spec):
@@ -486,18 +474,6 @@ def guard_deny(block, commands):
             'command': command}
 
 
-def strip_heredocs(command):
-    """`command` with every heredoc body removed (see `_HEREDOC`). An unclosed
-    delimiter takes the rest of the string with it."""
-    while True:
-        m = _HEREDOC.search(command)
-        if not m:
-            return command
-        rest = command[m.end():]
-        end = re.search(r'(?m)^\s*%s\s*$' % re.escape(m.group(1)), rest)
-        command = command[:m.start()] + (rest[end.end():] if end else '')
-
-
 def redact_env(command):
     """`command` with the value of every leading `NAME=VALUE` assignment masked,
     the override's own reason excepted.
@@ -522,24 +498,9 @@ def redact_env(command):
 def inline_override(command):
     """Whether `command` carries an inline `PR_SENTINEL_OVERRIDE=<reason>`
     prefix — the only form of the escape hatch a session can reach from inside
-    a Bash call, and so the only one that leaves a trace. Read as the guard
-    reads it: past reserved words, so the advised `while …; do
-    PR_SENTINEL_OVERRIDE=why gh …` counts, and not in front of `while`, which
-    bash rejects and the guard denies (Q85)."""
-    for part in _OPERATORS.split(strip_heredocs(command)):
-        try:
-            words = shlex.split(part)
-        except ValueError:
-            words = part.split()
-        words = guard.tokenize.split_reserved(words)[1]
-        i = 0
-        while i < len(words) and _ASSIGNMENT.match(words[i]):
-            i += 1
-        if i < len(words) and words[i] in guard.COMPOUND_OPENERS:
-            continue
-        if any(_OVERRIDE_ASSIGNMENT.match(word) for word in words[:i]):
-            return True
-    return False
+    a Bash call, and so the only one that leaves a trace. The guard's own read,
+    but lenient, so a stray quote does not hide the prefix."""
+    return bool(guard.inline_override(command, lenient=True))
 
 
 # What each override bucket means. `none` is not a residue: an override on a

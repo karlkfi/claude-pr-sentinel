@@ -1185,10 +1185,28 @@ class TestOverrides(TranscriptCase):
         self.assertEqual(1, self.report()["overrides"])
 
     def test_a_prefix_bash_rejects_is_not_an_override(self):
-        """In front of `while` it is a syntax error, and the guard denies."""
+        """In front of `while` or a subshell it is a syntax error, and the
+        guard denies."""
         self.write([rec_bash('PR_SENTINEL_OVERRIDE="why not" while :; do '
-                             'gh pr checks 9; sleep 30; done')])
+                             'gh pr checks 9; sleep 30; done'),
+                    rec_bash('PR_SENTINEL_OVERRIDE=why (gh run watch 9)')])
         self.assertEqual(0, self.report()["overrides"])
+
+    def test_a_statement_before_the_poll_is_an_override(self):
+        self.write([rec_bash('PR_SENTINEL_OVERRIDE=why; while :; do '
+                             'gh pr checks 9; sleep 30; done'),
+                    rec_bash('PR_SENTINEL_OVERRIDE=why; (gh run watch 9)')])
+        self.assertEqual(2, self.report()["overrides"])
+
+    def test_a_stray_quote_does_not_hide_the_prefix(self):
+        self.write([rec_bash("PR_SENTINEL_OVERRIDE=why gh run watch 9\n"
+                             "echo don't")])
+        self.assertEqual(1, self.report()["overrides"])
+
+    def test_an_operator_inside_quotes_does_not_hide_the_prefix(self):
+        self.write([rec_bash("PR_SENTINEL_OVERRIDE='local; not CI' "
+                             "bash -c 'until gh run watch 9; do sleep 1; done'")])
+        self.assertEqual(1, self.report()["overrides"])
 
     def test_the_name_as_an_argument_is_not_an_override(self):
         self.write([rec_bash("echo PR_SENTINEL_OVERRIDE=why && gh pr view 41")])

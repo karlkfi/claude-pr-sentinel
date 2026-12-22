@@ -371,7 +371,14 @@ class OverrideAdvice(unittest.TestCase):
                 'PR_SENTINEL_OVERRIDE=why until gh pr checks 9; do sleep 1; done',
                 'PR_SENTINEL_OVERRIDE=why if true; then gh run watch 5; fi',
                 'PR_SENTINEL_OVERRIDE=why for i in 1; do gh run watch 5; done',
-                'PR_SENTINEL_OVERRIDE=why { gh run watch 5; }'):
+                'PR_SENTINEL_OVERRIDE=why { gh run watch 5; }',
+                # Q96: `(` is an operator to the tokenizer, not a word.
+                'PR_SENTINEL_OVERRIDE=why (gh pr checks 5 --watch)',
+                'A=1 PR_SENTINEL_OVERRIDE=why ( gh run watch 5 )',
+                'PR_SENTINEL_OVERRIDE=why > out (gh run watch 5)',
+                'PR_SENTINEL_OVERRIDE=why > out 2> err (gh run watch 5)',
+                'true && PR_SENTINEL_OVERRIDE=why (gh run watch 5)',
+                'if true; then PR_SENTINEL_OVERRIDE=why (gh run watch 5); fi'):
             self.assertFalse(self.parses(command), command)
             self.assertEqual(guard.inline_override(command), "", command)
 
@@ -386,10 +393,27 @@ class OverrideAdvice(unittest.TestCase):
 
     def test_a_statement_before_the_loop_still_counts(self):
         """bash runs it, and it states the reason; the advice does not name it."""
-        command = ('PR_SENTINEL_OVERRIDE=why; while :; do gh pr checks 9; '
-                   'sleep 30; done')
-        self.assertTrue(self.parses(command))
-        self.assertEqual(guard.inline_override(command), "why")
+        for command in (
+                'PR_SENTINEL_OVERRIDE=why; while :; do gh pr checks 9; '
+                'sleep 30; done',
+                'PR_SENTINEL_OVERRIDE=why; (gh run watch 5)',
+                'PR_SENTINEL_OVERRIDE=why;(gh run watch 5)',
+                'PR_SENTINEL_OVERRIDE=why\n(gh run watch 5)',
+                'PR_SENTINEL_OVERRIDE=why && (gh run watch 5)',
+                'PR_SENTINEL_OVERRIDE=why > out; (gh run watch 5)'):
+            self.assertTrue(self.parses(command), command)
+            self.assertEqual(guard.inline_override(command), "why", command)
+
+    def test_a_paren_that_opens_no_subshell_keeps_the_prefix(self):
+        for command in (
+                'PR_SENTINEL_OVERRIDE=why gh run watch $(cat id)',
+                'PR_SENTINEL_OVERRIDE=why ID=$(cat id) gh run watch 5',
+                'PR_SENTINEL_OVERRIDE=why IDS=(5 6) gh run watch 5',
+                'PR_SENTINEL_OVERRIDE=why gh run watch 5 > $(cat name)',
+                'PR_SENTINEL_OVERRIDE=why gh run watch 5 > >(tee log)',
+                '(PR_SENTINEL_OVERRIDE=why gh run watch 5)'):
+            self.assertTrue(self.parses(command), command)
+            self.assertEqual(guard.inline_override(command), "why", command)
 
 
 class WatcherLaunchUnit(unittest.TestCase):
