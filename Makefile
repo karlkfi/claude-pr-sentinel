@@ -1,8 +1,8 @@
 # pr-sentinel — developer tasks.
-# `make check` mirrors CI: shellcheck the scripts, run the test suite, lint the
-# backlog store, check Markdown line breaks.
+# `make check` covers what CI does: shellcheck the scripts, run the test suite,
+# lint the backlog store, check Markdown line breaks. CI runs the suite serially.
 
-.PHONY: check shellcheck test backlog mdreflow md-reflow md-reflow-check \
+.PHONY: check shellcheck test test-serial backlog mdreflow md-reflow md-reflow-check \
         md-reflow-diff md-reflow-explain
 
 check: shellcheck test backlog md-reflow-check
@@ -10,7 +10,11 @@ check: shellcheck test backlog md-reflow-check
 shellcheck:
 	shellcheck scripts/pr-sentinel-watch.sh scripts/alloc-queue-id.sh
 
+# TEST_JOBS=n sets how many processes run at once; the default is half the cores, at most 8.
 test:
+	python3 tests/run_parallel.py
+
+test-serial:
 	python3 -m unittest discover tests
 
 backlog:

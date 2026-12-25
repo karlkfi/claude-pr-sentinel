@@ -580,6 +580,9 @@ class WatcherCase(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
 
+    # Its 4s cap is real time that no timeout scale stretches (Q103).
+    test_a_slow_watch_that_keeps_polling_is_not_capped.runs_alone = True
+
     def test_a_real_clock_watch_that_keeps_polling_is_still_capped(self):
         """The idle bound is the virtual clock's alone. On the real clock `gh`
         is called every second, so a watcher that never exits would never go
