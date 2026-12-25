@@ -190,7 +190,8 @@ _ASSIGNMENT_RE = re.compile(r'\A[A-Za-z_][A-Za-z0-9_]*=')
 # classifier can name: `command -v` only looks the word up, `env -S` hides the
 # command inside one string, and `env -C` moves it somewhere the hook cannot
 # follow. The `long` pair is the same for `--name` options, and `operands`
-# counts the words between the options and the command.
+# counts the words that come before the command. Options may follow those too,
+# as uutils, Ubuntu's coreutils, allows: `timeout 5 -s KILL git push`.
 Wrapper = collections.namedtuple(
     'Wrapper', 'valued inert long_valued long_inert operands',
     defaults=('', '', (), (), 0))
@@ -244,10 +245,13 @@ def strip_wrappers(argv):
             return out + rest
         child = child or word not in ('command', 'exec')
         wrapper = WRAPPERS[word]
-        i = 1
-        while i < len(rest) and rest[i].startswith('-'):
+        i, operands = 1, wrapper.operands
+        while i < len(rest) and (operands or rest[i].startswith('-')):
             arg = rest[i]
             i += 1
+            if not arg.startswith('-'):
+                operands -= 1
+                continue
             if arg == '--':
                 break
             if arg == '-' and word != 'env':
@@ -268,7 +272,7 @@ def strip_wrappers(argv):
                 if c in wrapper.valued:
                     i += j == len(arg) - 1   # the value is the next word
                     break
-        rest = rest[i + wrapper.operands:]
+        rest = rest[i + operands:]
         assigns = word in ('env', 'sudo')
 
 

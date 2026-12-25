@@ -187,7 +187,6 @@ PROGRAM_CORPUS = (
     'timeout 5 gh run watch 5 --exit-status',
     'timeout 5 gh pr create --fill',
     'timeout -- 5 git push origin feat',
-    'timeout 5 -- git push origin feat',
     'timeout -k 1 5 gh run watch 5',
     'timeout -s KILL 5 gh run watch 5',
     'timeout -sKILL -k1 5 gh run watch 5',
@@ -370,7 +369,8 @@ class ReservedWordsAgainstBash(unittest.TestCase):
             for command in corpus:
                 needs = {'nice', 'timeout', 'stdbuf', 'time'} & set(command.split())
                 if needs <= found:
-                    self.assert_agrees(command, self.ran(command, programs))
+                    with self.subTest(command=command, gnu=gnu):
+                        self.assert_agrees(command, self.ran(command, programs))
 
     def assert_agrees(self, command, ran):
         pushed = any(r.startswith('git push') for r in ran)
@@ -418,6 +418,9 @@ class WrapperOptions(unittest.TestCase):
                         'env -a x git push', 'env --argv0 x git push',
                         'env --uns X git push', 'gtimeout 5 git push',
                         '/usr/bin/time -l git push', 'nice --5 git push',
+                        # uutils runs these; to GNU, `--` or `-s` is the command.
+                        'timeout 5 -- git push', 'timeout 5 -s KILL git push',
+                        'timeout -k 1 5 -v -- git push',
                         # From sudo's manual: running it needs a password.
                         'sudo git push', 'sudo -u root git push',
                         'sudo -uroot git push', 'sudo -nu root git push',
