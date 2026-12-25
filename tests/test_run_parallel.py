@@ -37,7 +37,7 @@ class RunParallel(unittest.TestCase):
                 setattr(T, "test_%d" % n, lambda self: None)
             """)
         self.assertEqual(rc, 0, err)
-        self.assertIn("OK: ran 20 of 20 tests, 3 at a time", err)
+        self.assertIn("OK: ran 20 of 20 tests, skips: 0, 3 at a time", err)
 
     def test_one_failure_among_many_fails_and_is_shown(self):
         rc, err = self.run_suite("""
@@ -66,7 +66,37 @@ class RunParallel(unittest.TestCase):
                     pass
             """)
         self.assertEqual(rc, 1)
-        self.assertIn("FAILED: ran 0 of 2", err)
+        self.assertIn("this process ran 0 of its 2 tests", err)
+        self.assertIn("test_sample.T.test_a", err)
+
+    def test_a_class_that_skips_itself_passes_and_is_shown(self):
+        # unittest counts none of its tests as run.
+        rc, err = self.run_suite("""
+            class T(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise unittest.SkipTest("needs a newer bash")
+                def test_a(self):
+                    pass
+                def test_b(self):
+                    pass
+            """)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("needs a newer bash", err)
+        self.assertIn("OK: ran 0 of 2 tests, skips: 1", err)
+
+    def test_two_tests_with_one_name_fail(self):
+        rc, err = self.run_suite("""
+            class T(unittest.TestCase):
+                def test_a(self):
+                    self.fail("never looked up")
+            First = T
+            class T(unittest.TestCase):
+                def test_a(self):
+                    pass
+            """)
+        self.assertEqual(rc, 1)
+        self.assertIn("two tests share a name: test_sample.T.test_a", err)
 
     def test_an_empty_directory_fails(self):
         rc, err = self.run_suite("")

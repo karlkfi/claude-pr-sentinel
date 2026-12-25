@@ -3,8 +3,9 @@
 
 Usage: python3 tests/run_parallel.py [tests-dir]
 
-Exits 0 only if every test discovery found was run and passed. CI runs
-`python3 -m unittest discover tests` instead, so the serial run stays checked.
+Exits 0 only if every test discovery found passed or was skipped, and prints
+each skip. CI runs `python3 -m unittest discover tests` instead, so the serial
+run stays checked.
 
 A test whose method carries `runs_alone = True` waits until the others are
 done, then runs with nothing beside it.
@@ -43,15 +44,26 @@ def discover(directory):
 
 
 def run(directory, ids):
-    """(passed, tests run, output) of one unittest process over `ids`."""
+    """(passed, tests run, skips, output) of one unittest process over `ids`."""
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(
         p for p in (directory, env.get("PYTHONPATH")) if p)
-    proc = subprocess.run([sys.executable, "-m", "unittest", *ids],
+    proc = subprocess.run([sys.executable, "-m", "unittest", "-v", *ids],
                           capture_output=True, text=True, env=env)
-    ran = re.search(r"^Ran (\d+) tests? in", proc.stderr, re.M)
-    return (proc.returncode == 0, int(ran.group(1)) if ran else 0,
-            proc.stdout + proc.stderr)
+    output = proc.stdout + proc.stderr
+    # The last match: a test can print a line like it, but not after the end.
+    ran = int((re.findall(r"^Ran (\d+) tests? in", proc.stderr, re.M)
+               or [0])[-1])
+    skips = re.findall(r"^.*\.\.\. skipped .*$", proc.stderr, re.M)
+    passed = proc.returncode == 0
+    # A class that skips itself in setUpClass has none of its tests counted.
+    if passed and ran != len(ids) and not (
+            ran < len(ids)
+            and re.search(r"^OK \(.*\bskipped=\d+", proc.stderr, re.M)):
+        passed = False
+        output += "\nthis process ran %d of its %d tests:\n  %s\n" % (
+            ran, len(ids), "\n  ".join(ids))
+    return passed, ran, skips, output
 
 
 def main(directory):
@@ -65,6 +77,12 @@ def main(directory):
     if not tests:
         print("no tests found in %s" % directory, file=sys.stderr)
         return 1
+    names = [name for name, _ in tests]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        # Only one of them can be looked up by name, so the other would not run.
+        print("two tests share a name: %s" % ", ".join(twice), file=sys.stderr)
+        return 1
     alone = [name for name, by_itself in tests if by_itself]
     shared = [name for name, by_itself in tests if not by_itself]
     # Dealt out in turn, so one suite's slow tests spread over many chunks.
@@ -77,15 +95,15 @@ def main(directory):
         results = list(pool.map(lambda ids: run(directory, ids), chunks))
     results += [run(directory, [name]) for name in alone]
 
-    failed = [output for passed, _, output in results if not passed]
-    for output in failed:
-        print(output, file=sys.stderr)
-    ran = sum(number for _, number, _ in results)
-    ok = not failed and ran == len(tests)
-    print("%s: ran %d of %d tests, %d at a time, in %.0fs"
-          % ("OK" if ok else "FAILED", ran, len(tests), jobs,
-             time.monotonic() - start), file=sys.stderr)
-    return 0 if ok else 1
+    skips = [line for _, _, lines, _ in results for line in lines]
+    failed = [output for passed, _, _, output in results if not passed]
+    for text in skips + failed:
+        print(text, file=sys.stderr)
+    print("%s: ran %d of %d tests, skips: %d, %d at a time, in %.0fs"
+          % ("FAILED" if failed else "OK", sum(ran for _, ran, _, _ in results),
+             len(tests), len(skips), jobs, time.monotonic() - start),
+          file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

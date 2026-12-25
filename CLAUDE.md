@@ -109,7 +109,7 @@ Fourteen suites:
 - `tests/test_queue_store.py` — the `docs/queue/` store's invariants: no committed index, no drift back to a single table.
 - `tests/test_friction_report.py` — the friction analyzer's detection, joins and rankings, over synthetic transcripts.
 - `tests/test_tokenize.py` — the shared bash tokenizer: heredoc bodies are text rather than commands, and the guard and the hook agree on a shared corpus so the two callers cannot drift apart again.
-- `tests/test_run_parallel.py` — the parallel runner behind `make test`: it fails on a failing, missing or unimportable test, and runs a marked test alone.
+- `tests/test_run_parallel.py` — the parallel runner behind `make test`: it fails on a failing, missing or unimportable test, shows every skip, and runs a marked test alone.
 - `tests/test_wiring.py` — the manifests/hook registration are valid and agree on version, the scripts exist and are executable, every `PR_SENTINEL_*` var the scripts read has a README Configuration row, and this list and its count match `tests/`.
 
 Prove each new test can fail by breaking the code it covers, and check the tree by comparison after a mutation sweep: `docs/development/testing.md`.
