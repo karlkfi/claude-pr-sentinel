@@ -54,7 +54,9 @@ def run(directory, ids):
     # The last match: a test can print a line like it, but not after the end.
     ran = int((re.findall(r"^Ran (\d+) tests? in", proc.stderr, re.M)
                or [0])[-1])
-    skips = re.findall(r"^.*\.\.\. skipped .*$", proc.stderr, re.M)
+    # Usually `<test> ... skipped '<reason>'`. The name is missing when Python
+    # 3.10 skips a whole class, or when the test wrote a line to stderr first.
+    skips = re.findall(r"^(?:.* )?skipped ['\"].*$", proc.stderr, re.M)
     passed = proc.returncode == 0
     # A class that skips itself in setUpClass has none of its tests counted.
     if passed and ran != len(ids) and not (

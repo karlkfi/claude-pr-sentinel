@@ -85,6 +85,19 @@ class RunParallel(unittest.TestCase):
         self.assertIn("needs a newer bash", err)
         self.assertIn("OK: ran 0 of 2 tests, skips: 1", err)
 
+    def test_a_skip_after_output_is_shown(self):
+        # The output takes the rest of the test's own line, so the skip is on
+        # the next one, as it is for a skipped class on Python 3.10.
+        rc, err = self.run_suite("""
+            class T(unittest.TestCase):
+                def test_a(self):
+                    os.write(2, b"noise\\n")
+                    self.skipTest("no reason to run")
+            """)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("skipped 'no reason to run'", err)
+        self.assertIn("skips: 1", err)
+
     def test_two_tests_with_one_name_fail(self):
         rc, err = self.run_suite("""
             class T(unittest.TestCase):
