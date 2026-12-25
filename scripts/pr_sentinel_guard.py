@@ -560,14 +560,16 @@ def pr_create_cwd(cwd, command, lenient=False):
     The hook runs before the command does, so in `cd ../fork && gh pr create`
     the session's directory is still the old checkout, and judging from there
     compares another repo's branch against another repo's open PRs."""
-    here = cwd
-    for group in tokenize.simple_commands(command, lenient):
+    here, moved_in = cwd, ()
+    for _, body, group in tokenize.joined_commands(command, lenient):
+        if tokenize.left_body(moved_in, body):
+            return None                  # the last `cd` may not have run
         if _is_gh_pr_create(group):
             return here
         if _is_cd(group):
-            if not tokenize.UNSURE_PREFIX.isdisjoint(
-                    tokenize.split_reserved(group)[0]):
-                return None              # a branch or loop body may not run it
+            if body is None:
+                return None              # in a function or `coproc` body
+            moved_in = body
             here = _cd_target(group, here or '.')
             if here is None:
                 return None

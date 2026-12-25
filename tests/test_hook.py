@@ -13,6 +13,7 @@ Two layers:
 """
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -712,6 +713,85 @@ class PushDirectory(unittest.TestCase):
                     "function f { cd " + self.scratch + "; }; f; git push origin x",
                     "f() { cd " + self.scratch + "; }; f; git push origin x"):
             self.assertEqual(hook.detect_action(cmd, self.forge), "git_push", cmd)
+
+    def pushed_in(self, cmd):
+        """The repositories bash runs `git push` in for `cmd`, from the forge,
+        with `git` stubbed to log its directory."""
+        bash = shutil.which("bash")
+        major = bash and subprocess.run(
+            [bash, "-c", "echo ${BASH_VERSINFO[0]}"],
+            capture_output=True, text=True).stdout.strip()
+        if not major or int(major) < 4:
+            self.skipTest("needs bash 4+ for coproc, found %r" % major)
+        stubs = os.path.join(self.tmp, "bin")
+        os.makedirs(stubs, exist_ok=True)
+        stub = os.path.join(stubs, "git")
+        with open(stub, "w") as fh:
+            fh.write('#!/bin/sh\npwd >> "$STUB_LOG"\n')
+        os.chmod(stub, 0o755)
+        log = os.path.join(self.tmp, "log")
+        open(log, "w").close()
+        subprocess.run(
+            ["env", "-i", "PATH=%s:/usr/bin:/bin" % stubs, "STUB_LOG=" + log,
+             bash, "--norc", "--noprofile", "-c", cmd + "\nwait"],
+            cwd=self.forge, capture_output=True, timeout=10, check=False)
+        with open(log) as fh:
+            return [os.path.basename(line) for line in fh.read().split()]
+
+    def test_a_cd_later_in_a_body_ends_with_it(self):
+        """Q97: the reserved word sits on the body's first command alone, so a
+        `cd` further in has to be placed by the body it is in. bash is the
+        oracle: each of these pushes from the forge."""
+        cd = "cd " + self.scratch
+        for cmd in ("if false; then true; " + cd + "; fi; {push}",
+                    "if true; then :; else true; " + cd + "; fi; {push}",
+                    "if true; then :; elif true; " + cd + "; then :; fi; {push}",
+                    "if false; then true; " + cd + "; else {push}; fi",
+                    "for d in; do true; " + cd + "; done; {push}",
+                    "while false; do true; " + cd + "; done; {push}",
+                    "until true; do true; " + cd + "; done; {push}",
+                    "false && { true; " + cd + "; }; {push}",
+                    "true || { true; " + cd + "; }; {push}",
+                    "false && if true; " + cd + "; then :; fi; {push}",
+                    "false && while true; " + cd + "; do break; done; {push}",
+                    "if false; then { true; " + cd + "; }; fi; {push}",
+                    "if false; then if true; then :; fi; " + cd + "; fi; {push}",
+                    "if { false; } then true; " + cd + "; fi; {push}",
+                    "false && { true; echo > done; " + cd + "; }; {push}",
+                    "function f { true; " + cd + "; }; {push}; f",
+                    "function f\n{ " + cd + "; }\n{push}; f",
+                    "function f\n{ true; " + cd + "; }\n{push}; f",
+                    "if true; then function f\n{ " + cd + "; }\n{push}; fi; f",
+                    "coproc { true; " + cd + "; }; {push}",
+                    "coproc job { true; " + cd + "; }; {push}",
+                    # A comment ends before its newline, and `#` inside a word
+                    # opens none, so neither hides the word closing the body.
+                    "if false; then " + cd + " # note\nfi\n{push}",
+                    "for d in; do " + cd + "; true # it's\ndone\n{push}",
+                    "if false; then " + cd + "; echo a#b\nfi\n{push}",
+                    "if false; then " + cd + "; [ $# -gt 0 ]\nfi\n{push}"):
+            cmd = cmd.replace("{push}", "git push origin x")
+            self.assertEqual(self.pushed_in(cmd), ["forge"], cmd)
+            self.assertEqual(hook.detect_action(cmd, self.forge), "git_push", cmd)
+
+    def test_a_cd_holds_to_the_end_of_its_body(self):
+        """A push in the same body runs only after the `cd` before it, and a
+        body that has closed leaves a later `cd` alone."""
+        cd = "cd " + self.scratch
+        for cmd in ("if true; then " + cd + "; {push}; fi",
+                    "if true; then true; " + cd + "; {push}; fi",
+                    "for d in a; do true; " + cd + "; {push}; done",
+                    "true && { true; " + cd + "; {push}; }",
+                    "if true; then " + cd + "; if true; then {push}; fi; fi",
+                    "{ true; " + cd + "; }; {push}",
+                    "if true; " + cd + "; then {push}; fi",
+                    "while true; " + cd + "; do {push}; break; done",
+                    "if true; then :; fi; " + cd + "; {push}",
+                    "for d in a; do :; done; " + cd + "; {push}",
+                    "function f { :; }; f; " + cd + "; {push}"):
+            cmd = cmd.replace("{push}", "git push origin x")
+            self.assertEqual(self.pushed_in(cmd), ["scratch"], cmd)
+            self.assertIsNone(hook.detect_action(cmd, self.forge), cmd)
 
     def test_a_cd_behind_env_moves_nothing(self):
         """`env` and `nohup` run `cd` as a child process, so the shell that
