@@ -240,13 +240,22 @@ COMPOUND_OPENERS = frozenset((
     'while', 'until', 'if', 'for', 'select', 'case', '{', 'function'))
 
 
-def _runs_into_paren(groups):
-    """Whether the simple command heading `groups` (from `joined_commands`) has
-    a `(` after its last word, redirects included. bash rejects that line,
-    unless the word ends in the `$` of a `$(…)` or the `=` of an array."""
-    for _, _, argv, end in groups:
-        if '<' not in end and '>' not in end:
-            return end.startswith('(') and not argv[-1].endswith(('$', '='))
+def _prefixes_subshell(groups):
+    """Whether only assignments and redirects stand between the start of the
+    simple command heading `groups` (from `joined_commands`) and a `(`. bash
+    rejects that. A `$` or a backtick in the word before the `(` counts as no:
+    the tokenizer does not nest quotes, so the `(` may be text inside a
+    `"$(jq "map(x)")"`."""
+    for n, (_, _, argv, end) in enumerate(groups):
+        words = argv[1:] if n else tokenize.split_reserved(argv)[1]
+        redirect = '<' in end or '>' in end
+        if redirect and words and words[-1].isdigit():
+            words = words[:-1]           # the file descriptor of `2>`
+        if not all(_ASSIGNMENT_RE.match(w) for w in words):
+            return False
+        if not redirect:
+            return (end.startswith('(') and not argv[-1].endswith('=')
+                    and not set('$`') & set(argv[-1]))
     return False
 
 
@@ -272,7 +281,7 @@ def inline_override(command, lenient=False):
             i += 1
         if i < len(words) and words[i] in COMPOUND_OPENERS:
             continue
-        if _runs_into_paren(groups[n:]):
+        if _prefixes_subshell(groups[n:]):
             continue
         for word in words[:i]:
             m = _ASSIGNMENT_RE.match(word)

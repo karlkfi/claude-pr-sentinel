@@ -377,6 +377,7 @@ class OverrideAdvice(unittest.TestCase):
                 'A=1 PR_SENTINEL_OVERRIDE=why ( gh run watch 5 )',
                 'PR_SENTINEL_OVERRIDE=why > out (gh run watch 5)',
                 'PR_SENTINEL_OVERRIDE=why > out 2> err (gh run watch 5)',
+                'PR_SENTINEL_OVERRIDE=why > out A=1 (gh run watch 5)',
                 'true && PR_SENTINEL_OVERRIDE=why (gh run watch 5)',
                 'if true; then PR_SENTINEL_OVERRIDE=why (gh run watch 5); fi'):
             self.assertFalse(self.parses(command), command)
@@ -411,6 +412,16 @@ class OverrideAdvice(unittest.TestCase):
                 'PR_SENTINEL_OVERRIDE=why IDS=(5 6) gh run watch 5',
                 'PR_SENTINEL_OVERRIDE=why gh run watch 5 > $(cat name)',
                 'PR_SENTINEL_OVERRIDE=why gh run watch 5 > >(tee log)',
+                # The tokenizer does not nest these quotes, so `map` or `f`
+                # reads as a word in front of a `(`.
+                'PR_SENTINEL_OVERRIDE=why gh run watch "$(gh x --jq "map(.id)")"',
+                'PR_SENTINEL_OVERRIDE=why gh run watch "$(gh x -f "q=a f(x)")"',
+                'PR_SENTINEL_OVERRIDE=why gh pr create --body "$(cat <<\'E\'\n'
+                'Handles "f(x)".\nE\n)"',
+                'PR_SENTINEL_OVERRIDE=why ID="$(gh x --jq "map(.id)")" gh run watch 5',
+                'PR_SENTINEL_OVERRIDE=why ID="`gh x --jq "map(.id)"`" gh run watch 5',
+                'PR_SENTINEL_OVERRIDE=why > "$(f "g(x)")" gh run watch 5',
+                'PR_SENTINEL_OVERRIDE=why > out gh run watch "$(gh x --jq "map(.id)")"',
                 '(PR_SENTINEL_OVERRIDE=why gh run watch 5)'):
             self.assertTrue(self.parses(command), command)
             self.assertEqual(guard.inline_override(command), "why", command)
