@@ -40,6 +40,7 @@ do with a string shlex will not take. The guard returns nothing and defers
 because an apostrophe in a heredoc PR body otherwise cost it the `gh pr create`
 on the line after.
 """
+import collections
 import io
 import os
 import re
@@ -184,20 +185,42 @@ def split_reserved(argv):
 
 _ASSIGNMENT_RE = re.compile(r'\A[A-Za-z_][A-Za-z0-9_]*=')
 
-# Commands that run their arguments as a command (Q84), each with the short
-# options that take a value and the ones after which the wrapper runs nothing a
+# A command that runs its arguments as a command. `valued` holds the short
+# options that take a value, `inert` the ones after which it runs nothing a
 # classifier can name: `command -v` only looks the word up, `env -S` hides the
 # command inside one string, and `env -C` moves it somewhere the hook cannot
-# follow. Options from bash 5.3's builtins, and from macOS and GNU `env`.
-WRAPPERS = {
-    'command': ('', 'vV'),
-    'exec': ('a', ''),
-    'nohup': ('', ''),
-    'env': ('auLPU', 'CS'),
-}
+# follow. The `long` pair is the same for `--name` options, and `operands`
+# counts the words that come before the command. Options may follow those too,
+# as uutils, Ubuntu's coreutils, allows: `timeout 5 -s KILL git push`.
+Wrapper = collections.namedtuple(
+    'Wrapper', 'valued inert long_valued long_inert operands',
+    defaults=('', '', (), (), 0))
 
-# `env` and `nohup` exec a program, so a builtin after one runs in a child
-# process: `env cd x` moves nothing, and there is no `exec` binary at all.
+# Options from bash 5.3's builtins, from macOS and GNU coreutils 9.11 for the
+# programs, and from sudo's manual, whose `-r` and `-t` are Linux's.
+WRAPPERS = {
+    'command': Wrapper(inert='vV'),
+    'exec': Wrapper(valued='a'),
+    'nohup': Wrapper(),
+    'env': Wrapper('auLPU', 'CS', ('unset', 'argv0'), ('chdir', 'split-string')),
+    'nice': Wrapper('n', long_valued=('adjustment',)),
+    'stdbuf': Wrapper('eio', long_valued=('error', 'input', 'output')),
+    'time': Wrapper('fo', long_valued=('format', 'output')),
+    'timeout': Wrapper('ks', long_valued=('kill-after', 'signal'), operands=1),
+    # `-i` starts in the target user's home, and `-D` and `-R` move too.
+    'sudo': Wrapper(
+        'CghprtTu', 'DRiel',
+        ('close-from', 'command-timeout', 'group', 'host', 'prompt', 'role',
+         'type', 'user'),
+        ('chdir', 'chroot', 'edit', 'list', 'login')),
+}
+# Homebrew's names for the GNU programs.
+for _name in ('nice', 'nohup', 'stdbuf', 'time', 'timeout'):
+    WRAPPERS['g' + _name] = WRAPPERS[_name]
+
+# Every wrapper but the two builtins execs a program, so a builtin after one
+# runs in a child process: `env cd x` moves nothing, and there is no `exec`
+# binary at all.
 # `command` stays readable, since macOS ships /usr/bin/command.
 CHILD_ONLY = frozenset(('cd', 'pushd', 'popd', 'exec'))
 
@@ -220,31 +243,37 @@ def strip_wrappers(argv):
             return out
         if word not in WRAPPERS:
             return out + rest
-        child = child or word in ('env', 'nohup')
-        valued, inert = WRAPPERS[word]
-        i = 1
-        while i < len(rest) and rest[i].startswith('-'):
+        child = child or word not in ('command', 'exec')
+        wrapper = WRAPPERS[word]
+        i, operands = 1, wrapper.operands
+        while i < len(rest) and (operands or rest[i].startswith('-')):
             arg = rest[i]
             i += 1
+            if not arg.startswith('-'):
+                operands -= 1
+                continue
             if arg == '--':
                 break
             if arg == '-' and word != 'env':
                 i -= 1
                 break
-            if arg.startswith('--'):     # GNU env's long forms
-                name = arg[2:].split('=', 1)[0]
-                if name in ('chdir', 'split-string'):
+            if arg.startswith('--'):
+                # GNU programs and sudo take any unambiguous prefix of a name.
+                name, given, _ = arg[2:].partition('=')
+                if any(o.startswith(name) for o in wrapper.long_valued):
+                    i += not given
+                elif any(o.startswith(name) for o in
+                         wrapper.long_inert + ('help', 'version')):
                     return out
-                if name in ('unset', 'argv0') and '=' not in arg:
-                    i += 1
                 continue
             for j, c in enumerate(arg[1:], 1):
-                if c in inert:
+                if c in wrapper.inert:
                     return out
-                if c in valued:
+                if c in wrapper.valued:
                     i += j == len(arg) - 1   # the value is the next word
                     break
-        rest, assigns = rest[i:], word == 'env'
+        rest = rest[i + operands:]
+        assigns = word in ('env', 'sudo')
 
 
 def split_command(argv):

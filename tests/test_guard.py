@@ -615,6 +615,7 @@ class BackgroundedCallsEndToEnd(unittest.TestCase):
     def test_backgrounded_polls_are_not_denied(self):
         for cmd in (
             "gh run watch 5 --exit-status",
+            "timeout 600 gh run watch 5 --exit-status",
             "gh pr checks --watch",
             'until [ "$(gh run view 7 --json status --jq .status)" '
             '= "completed" ]; do sleep 30; done',
@@ -624,9 +625,13 @@ class BackgroundedCallsEndToEnd(unittest.TestCase):
             self.assertEqual(rc, 0)
 
     def test_same_command_in_the_foreground_still_denies(self):
-        out, _, _ = run_guard(bash_payload("gh run watch 5 --exit-status"))
-        self.assertEqual(json.loads(out)["hookSpecificOutput"]
-                         ["permissionDecision"], "deny")
+        # The second is the form the deny's own advice names, for a background
+        # task: in the foreground it blocks the session until the timeout.
+        for cmd in ("gh run watch 5 --exit-status",
+                    "timeout 600 gh run watch 5 --exit-status"):
+            out, _, _ = run_guard(bash_payload(cmd))
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]
+                             ["permissionDecision"], "deny", cmd)
 
     def test_falsey_background_flag_still_denies(self):
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
