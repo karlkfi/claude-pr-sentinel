@@ -460,7 +460,7 @@ def detect_action(command, cwd=None):
     action = None
     held = None   # the join of a `cd` known to have run only while `&&` follows
     moved_in = ()   # the body the last `cd` ran in
-    for join, body, group in tokenize.joined_commands(command, lenient=True):
+    for join, body, group, _ in tokenize.joined_commands(command, lenient=True):
         if held and not held == join == '&&' \
                 or tokenize.left_body(moved_in, body):
             cwd, held, moved_in = UNKNOWN_DIR, None, ()

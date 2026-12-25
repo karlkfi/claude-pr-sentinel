@@ -475,7 +475,7 @@ It is read from two places:
   The prefix may sit on any link of a chain (`mkdir -p out && PR_SENTINEL_OVERRIDE=… gh run watch 123 > out/log`), and redirects, pipes, and other env assignments around it don't hide it.
   Only a real leading assignment counts — the name inside an argument (`echo PR_SENTINEL_OVERRIDE=x && gh run watch 123`) does not.
   In a loop or an `if`, put it on the `gh` command wherever that sits, in the body (`while …; do PR_SENTINEL_OVERRIDE=… gh pr checks 123; sleep 30; done`) or the condition (`while ! PR_SENTINEL_OVERRIDE=… gh pr checks 123; do sleep 30; done`).
-  In front of `while`, `until`, `if`, `for`, `case` or `{` bash rejects the line as a syntax error, so the guard does not read a prefix there and the deny stands.
+  In front of `while`, `until`, `if`, `for`, `case`, `{` or a subshell `(…)` bash rejects the line as a syntax error, so the guard does not read a prefix there and the deny stands.
   A separate statement before the loop (`PR_SENTINEL_OVERRIDE=…; while …`) is read too.
 - **in the session environment** — a `settings.json` `env` entry or your shell profile, for a whole session rather than one command.
 

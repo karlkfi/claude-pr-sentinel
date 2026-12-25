@@ -402,7 +402,7 @@ def simple_commands(command, lenient=False):
     `lenient` picks what an unbalanced quote costs: False returns `[]` so the
     caller defers on the whole string, True retries line by line.
     """
-    return [argv for _, _, argv in joined_commands(command, lenient)]
+    return [argv for _, _, argv, _ in joined_commands(command, lenient)]
 
 
 def _join(token):
@@ -465,13 +465,14 @@ def left_body(moved_in, body):
 
 
 def joined_commands(command, lenient=False):
-    """`simple_commands`, each as (join, body, argv). `join` is '&&' or '||'
+    """`simple_commands`, each as (join, body, argv, end). `join` is '&&' or '||'
     when the command is the right side of one, else ''. A redirect's target is
     split off as a group of its own and keeps the join of the command it
     belongs to, and a newline after `&&` or `||` continues the list, as in bash.
     `body` names the branches and loop bodies the command sits in, outermost
     first, `()` for none, or is None in a function's or `coproc`'s body, whose
-    `cd` does not move the shell that runs the next command."""
+    `cd` does not move the shell that runs the next command. `end` is the
+    operator token that follows, '' for the last."""
     try:
         tokens = lex(command)
     except ValueError:
@@ -487,7 +488,7 @@ def joined_commands(command, lenient=False):
         flushed = bool(cur)
         if cur:
             body = body if target else bodies.enter(join, cur)
-            groups.append((join, body, cur))
+            groups.append((join, body, cur, token))
             cur = []
         if token.startswith('()') and flushed \
                 and not groups[-1][2][-1].endswith(('$', '=')):
@@ -499,5 +500,6 @@ def joined_commands(command, lenient=False):
         if kind is not None and (flushed or kind or token.strip('\n')):
             join = kind
     if cur:
-        groups.append((join, body if target else bodies.enter(join, cur), cur))
+        body = body if target else bodies.enter(join, cur)
+        groups.append((join, body, cur, ''))
     return groups
