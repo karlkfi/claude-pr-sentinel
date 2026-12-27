@@ -1435,6 +1435,39 @@ class NeedsWatcherLogic(unittest.TestCase):
             with self.subTest(first=order[0][0]):
                 self.assertEqual(self._read_in_turn(*order), ({"42"}, {}))
 
+    def test_a_bash_read_of_a_heal_report_gives_its_notice(self):
+        cat = (f"cat {OUTFILE}", conflict_report())
+        for reads in ([cat], [(None, "     3\tState: OPEN\n"), cat]):
+            with self.subTest(reads=len(reads)):
+                self.assertEqual(self._read_in_turn(*reads),
+                                 (set(), {"42": "conflict"}))
+
+    def test_a_bash_slice_cannot_turn_a_read_tool_failure_into_a_notice(self):
+        header = check_failure_report().split("----- BEGIN")[0]
+        slice_ = "PR-SENTINEL EVENT: conflict\nHead SHA: abc123\n"
+        reads = [(None, header), (f"sed -n 20,21p {OUTFILE}", slice_)]
+        for order in (reads, reads[::-1]):
+            with self.subTest(first=order[0][0]):
+                self.assertEqual(self._read_in_turn(*order), ({"42"}, {}))
+
+    def test_a_reused_log_keeps_the_later_failure_the_read_tool_showed(self):
+        # A Bash read cannot be matched to the run whose report it printed.
+        log = "/tmp/session/w42.log"          # never on disk
+        failure = check_failure_report().split("----- BEGIN")[0]
+        for earlier in ("PR-SENTINEL EVENT: ready\nPR: 42\n",
+                        conflict_report()):
+            with self.subTest(earlier=earlier.split("\n")[0]):
+                self.assertEqual(analyze([
+                    *created_pr(42),
+                    *launch_watcher_redirected(42, log, "toolu_w1"),
+                    task_notification("toolu_w1"),
+                    assistant_bash(f"cat {log}", "toolu_r1"),
+                    tool_result(earlier, "toolu_r1"),
+                    *launch_watcher_redirected(42, log, "toolu_w2"),
+                    task_notification("toolu_w2"),
+                    read_file(log, failure, "toolu_r2"),
+                ]), (set(), {"42": "check_failure"}))
+
     def test_a_bash_slice_does_not_cost_a_read_report_its_notice(self):
         # The slice repeats the event line without the Head SHA below it.
         for command, text in (

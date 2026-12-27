@@ -799,9 +799,10 @@ def _transcript_report_texts(path, wanted):
     (issue #14) then yields nothing, and the Read-tool results `_analyze`
     collects show only part of what the session saw — so a session that
     inspected the report with Bash (`cat`/`tail`, which #14 exists to support,
-    and which a harness running in auto mode asks for by default) leaves the terminal event sitting verbatim in
-    the transcript with nothing willing to read it. That is a PR the hook
-    re-blocks over days after its watcher concluded it.
+    and which a harness running in auto mode asks for by default) leaves the
+    terminal event sitting verbatim in the transcript with nothing willing to
+    read it. That is a PR the hook re-blocks over days after its watcher
+    concluded it.
 
     The trust anchor is unchanged: text counts only because the command named a
     path the hook independently knows is that launch's output file — from the
@@ -1078,8 +1079,11 @@ def _analyze(path):
 
     # A report file that is GONE: a `cat`/`tail` of it can be in the transcript
     # too, whether or not the Read tool also read it. Finding those costs a
-    # second pass, so it runs only for the paths with no file left.
-    missing = {p for p in known_paths if not os.path.exists(p)}
+    # second pass, so it runs only for the paths with no file left. Nothing says
+    # which run of a reused log a Bash read printed, so there the Read tool's
+    # results stand alone when it has any.
+    missing = {p for p in known_paths if not os.path.exists(p)
+               and (runs[p] == 1 or p not in read_text_by_path)}
     recovered, more_ended, more_unfinished = \
         _transcript_report_texts(path, missing)
     # Two reads of one run's report cannot disagree unless one showed a forged
@@ -1088,11 +1092,15 @@ def _analyze(path):
     ended = (ended | more_ended) - disputed
     for fp, text in recovered.items():
         shown = read_text_by_path.get(fp, '')
-        both = shown + '\n' + text
-        # A `grep` for the event line repeats it without the fields below it,
-        # which would hide the signature the Read tool's text had.
-        if _report_signature(both) or not _report_signature(shown):
-            read_text_by_path[fp] = both
+        seen, printed = _report_signature(shown), _report_signature(text)
+        if seen and printed and seen[0] != printed[0]:
+            # One of the two is forged, so neither may turn the block into a
+            # notice.
+            read_text_by_path[fp] = ''
+        elif not seen:
+            # Otherwise `shown` stays as it is: a `grep` for the event line
+            # repeats it without the fields below, which hides the signature.
+            read_text_by_path[fp] = shown + '\n' + text
 
     # Handed off / dampening: read each completed watcher's OWN report file
     # DIRECTLY (issue #14 — no longer hostage to the session's read method), and
