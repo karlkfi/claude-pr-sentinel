@@ -337,7 +337,7 @@ def is_pr_create(command, lenient=False):
     """Whether `command` opens a pull request. Matched on a simple command's
     own leading word, so a `gh pr create` inside a quoted commit message or a
     heredoc body is not one. `lenient` is the tokenizer's: the Stop hook passes
-    it so an apostrophe in a PR body does not cost it the create beside it."""
+    it so an unbalanced quote does not cost it the create beside it."""
     return any(_is_gh_pr_create(group)
                for group in tokenize.simple_commands(command, lenient))
 
@@ -819,8 +819,8 @@ def run(data):
         # create must still be denied, and the hook prints one verdict.
         if siblings:
             report = overlap.build_sibling_report(siblings)
-    # A create the strict parse cannot lex — an apostrophe in its body is
-    # enough — is one this side must not deny on. The lenient parse may still
+    # A create the strict parse cannot lex — an unbalanced quote is enough —
+    # is one this side must not deny on. The lenient parse may still
     # find it, and then the check runs and REPORTS, so a defer here is no
     # longer silence the session reads as a deny it overrode. No decision is
     # set: the create takes the normal permission flow either way.

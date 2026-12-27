@@ -64,7 +64,7 @@ HTTP_ERROR_RE = re.compile(r'\bHTTP [45]\d\d\b')
 def simple_commands(command):
     """Split a bash command string into simple commands. Lenient: a string
     shlex rejects is retried line by line rather than dropped, so a stray quote
-    in a heredoc PR body never leaves the caller with nothing to match."""
+    never leaves the caller with nothing to match."""
     return tokenize.simple_commands(command, lenient=True)
 
 
@@ -487,11 +487,7 @@ def _may_scope_a_cd(command):
     A `cd` inside one does not move the shell running the push, and the
     simple commands carry no trace of which one it sat in — so any `cd` in
     such a string leaves the directory unknown, which nudges."""
-    try:
-        tokens = tokenize.lex(command)
-    except ValueError:
-        tokens = tokenize.lex_by_line(command)
-    for token in tokens:
+    for token in tokenize.shell_tokens(command, lenient=True):
         if not tokenize._is_operator(token):
             continue
         if '(' in token or ')' in token \

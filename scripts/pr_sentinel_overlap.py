@@ -666,8 +666,8 @@ def build_report(prs):
     ) if prs else 'it collides with no open PR the check could confirm.'
     return (
         f'pr-sentinel: this command may run a `gh pr create`, but it could not '
-        f'be parsed strictly — an unbalanced quote, often an apostrophe in the '
-        f'body — so the overlap check reports rather than denies. Read '
+        f'be parsed strictly — usually an unbalanced quote — '
+        f'so the overlap check reports rather than denies. Read '
         f'leniently, {found}\n'
         f'Nothing was refused, so a PR_SENTINEL_OVERRIDE prefix on this '
         f'command changes nothing. A body written to a file in an earlier, '

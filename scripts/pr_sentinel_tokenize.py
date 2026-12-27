@@ -22,8 +22,8 @@ Four shell facts do the work here:
   writing a test fixture, or a PR body quoting a command in a fenced block,
   then reads as having run it: the guard denied `cat > cases.txt <<'EOF'` for
   the `gh pr checks --watch` inside it, and the nudge announced a push that
-  never happened. `strip_heredoc_bodies` consumes each body to its delimiter so
-  a classifier only ever sees shell the session actually runs.
+  never happened. `_HeredocScan` drops each body before shlex splits the
+  string, so neither a command nor an apostrophe in one is read as shell.
 
 * **A reserved word is not a command word, and neither is a wrapper.** The
   groups split only on operators, so `then git push` keeps its `then` (Q73) and
@@ -36,9 +36,7 @@ Four shell facts do the work here:
 
 Callers differ on one point, so it is a parameter rather than a fork: what to
 do with a string shlex will not take. The guard returns nothing and defers
-(never deny on a parse it could not make); the nudge retries a line at a time,
-because an apostrophe in a heredoc PR body otherwise cost it the `gh pr create`
-on the line after.
+(never deny on a parse it could not make); the nudge retries a line at a time.
 """
 import collections
 import io
@@ -76,13 +74,17 @@ class _Lexer(shlex.shlex):
         pass   # shlex's own `__init__` assigns it
 
 
-def lex(text):
-    """shlex tokens for a command string, with newlines separating rather than
-    vanishing. Raises ValueError on an unbalanced quote."""
+def _lexer(text):
     lexer = _Lexer(_Source(text), posix=True, punctuation_chars=OPERATOR_CHARS)
     lexer.whitespace_split = True
     lexer.whitespace = lexer.whitespace.replace('\n', '')
-    return list(lexer)
+    return lexer
+
+
+def lex(text):
+    """shlex tokens for a command string, with newlines separating rather than
+    vanishing. Raises ValueError on an unbalanced quote."""
+    return list(_lexer(text))
 
 
 def lex_by_line(command):
@@ -103,48 +105,262 @@ def _is_operator(token):
     return bool(token) and all(c in OPERATOR_CHARS for c in token)
 
 
-def _lines(tokens):
-    """`tokens` as [(line_tokens, separator_token_or_None)], split on the
-    operator tokens that carry a newline."""
-    out, cur = [], []
-    for token in tokens:
-        if _is_operator(token) and '\n' in token:
-            out.append((cur, token))
-            cur = []
+# bash's own separators. `\s` and `isspace` would add a carriage return, which
+# bash keeps in a word, a delimiter included.
+_BREAKS = ' \t' + OPERATOR_CHARS
+
+_PLAIN_RE = re.compile(r'''[^\s;()<>|&\\'"`$#}]+''')
+_SINGLE_RE = re.compile(r"'[^']*'")
+_ANSI_C_RE = re.compile(r"\$'(?:\\.|[^'\\])*'", re.S)
+_BACKTICK_RE = re.compile(r'`(?:\\.|[^`\\])*`', re.S)
+_FUNSUB_RE = re.compile(r'\$\{[ \t\n|]')   # bash 5.3's `${ command; }`
+_HEREDOC_RE = re.compile(r'<<(-?)(?:[ \t]|\\\n)*')
+_DELIMITER_RE = re.compile(
+    r"""(?:\\.|\$?'[^']*'|\$?"(?:\\.|[^"\\])*"|\$\([^)]*\)|`[^`]*`"""
+    r"""|[^ \t\n;()<>|&'"\\`])+""", re.S)
+_DELIMITER_QUOTES_RE = re.compile(
+    r"""\$?'([^']*)'|\$?"((?:\\.|[^"\\])*)"|\\(.)""", re.S)
+# A substitution bash runs in a body whose delimiter is unquoted.
+_LIVE_RE = re.compile(r'(?<!\\)(?:\\\\)*(?:\$\(|`)')
+
+
+class _HeredocScan:
+    """One pass over a command, nesting quotes and substitutions as bash does,
+    that copies it to `out` without its heredoc bodies.
+
+    shlex does not nest, so it can neither find a body nor be shown one: an
+    apostrophe in the text would open a quote. Raises ValueError where bash
+    would still be looking for a closing quote or bracket."""
+
+    def __init__(self, text):
+        self.text, self.i, self.end = text, 0, len(text)
+        self.out = []
+        self.pending = []    # (delimiter, strips tabs, quoted) of each `<<` read
+        self.double = 0      # the double quotes open around `i`
+
+    def take(self, end):
+        self.out.append(self.text[self.i:end])
+        self.i = end
+
+    def match(self, pattern):
+        """Copy what `pattern` matches here, or raise."""
+        m = pattern.match(self.text, self.i, self.end)
+        if m is None:
+            raise ValueError('unclosed at %d' % self.i)
+        self.take(m.end())
+        return m
+
+    def at(self, prefix):
+        return self.text.startswith(prefix, self.i, self.end)
+
+    def commands(self, closer=''):
+        """Copy commands up to and including `closer`, or to the end."""
+        nest = []            # each `(`, `{` and `case` still open
+        start = None         # where the word at `i` began
+        first = True         # whether that word is in command position
+        while self.i < self.end:
+            c = self.text[self.i]
+            if start is not None and c in _BREAKS:
+                word = self.text[start:self.i]
+                if first and word == 'case':
+                    nest.append(word)
+                elif first and word == 'esac' and nest[-1:] == ['case']:
+                    nest.pop()
+                elif first and word == '{' and closer == '}':
+                    nest.append(word)
+                start, first = None, first and word in RESERVED_PREFIX
+            if c == '#' and start is None:
+                newline = self.text.find('\n', self.i, self.end)
+                self.take(self.end if newline < 0 else newline)
+            elif c == '}' == closer and first and start is None:
+                self.take(self.i + 1)
+                if not nest:
+                    return
+                nest.pop()
+                first = False
+            elif c in _BREAKS:
+                first = c not in ' \t<>' or first
+                if self.at('<<'):
+                    self.heredoc()
+                elif self.at('((') and self.arithmetic(self.i + 2):
+                    continue
+                else:
+                    self.take(self.i + 1)
+                    if c == '\n':
+                        self.bodies(closer)
+                    elif c == '(':
+                        nest.append(c)
+                    elif c == ')' and nest[-1:] == ['(']:
+                        nest.pop()
+                    elif c == ')' == closer and not nest:
+                        return
+            else:
+                if start is None:
+                    start = self.i
+                self.word_part()
+        if closer:
+            raise ValueError('unclosed substitution')
+
+    def word_part(self):
+        """Copy one quoted, escaped, substituted or plain stretch of a word."""
+        if self.at("'"):
+            self.match(_SINGLE_RE)
+        elif self.at("$'"):
+            self.match(_ANSI_C_RE)
+        elif self.at('"'):
+            self.double_quoted()
+        elif not self.expansion():
+            m = _PLAIN_RE.match(self.text, self.i, self.end)
+            self.take(m.end() if m else self.i + 1)
+
+    def expansion(self):
+        """Copy an escape or a substitution and return True, if one is here."""
+        if self.at('\\'):
+            self.take(min(self.i + 2, self.end))
+        elif self.at('`'):
+            self.backticks()
+        elif self.at('$((') and self.arithmetic(self.i + 3):
+            pass
+        elif self.at('$('):
+            self.substitution(')')
+        elif _FUNSUB_RE.match(self.text, self.i, self.end):
+            self.substitution('}')
+        elif self.at('${'):
+            self.take(self.i + 2)
+            while not self.at('}'):
+                if self.i >= self.end:
+                    raise ValueError('unclosed parameter expansion')
+                self.word_part()
+            self.take(self.i + 1)
         else:
-            cur.append(token)
-    out.append((cur, None))
-    return out
+            return False
+        return True
+
+    def substitution(self, closer):
+        self.take(self.i + 2)
+        outer, self.pending = self.pending, []
+        self.commands(closer)
+        self.pending += outer
+
+    def double_quoted(self):
+        self.take(self.i + 1)
+        self.double += 1
+        while not self.at('"'):
+            if self.i >= self.end:
+                raise ValueError('unclosed double quote')
+            if not self.expansion():
+                self.take(self.i + 1)
+        self.take(self.i + 1)
+        self.double -= 1
+
+    def backticks(self):
+        """Copy a backtick substitution. bash finds its end first, so a heredoc
+        inside cannot reach past it."""
+        m = _BACKTICK_RE.match(self.text, self.i, self.end)
+        if m is None:
+            raise ValueError('unclosed backtick')
+        self.take(self.i + 1)
+        outer = self.pending, self.end
+        self.pending, self.end = [], m.end() - 1
+        self.commands()
+        self.pending, self.end = outer
+        self.take(m.end())
+
+    def arithmetic(self, i):
+        """Copy an arithmetic `((…))` whose text starts at `i`, where `<<` is a
+        shift, and return True. False when the brackets close apart, which
+        makes it a subshell."""
+        depth = 2
+        while i < self.end:
+            c = self.text[i]
+            depth += (c == '(') - (c == ')')
+            i += 2 if c == '\\' else 1
+            if depth == 1:
+                if not self.text.startswith(')', i, self.end):
+                    return False
+                self.take(i + 1)
+                return True
+        return False
+
+    def heredoc(self):
+        """Copy a `<<` and its delimiter. A here-string's `<<<` has none."""
+        dash = self.match(_HEREDOC_RE).group(1)
+        m = _DELIMITER_RE.match(self.text, self.i, self.end)
+        if m is None:
+            return
+        self.take(m.end())
+        delimiter = _DELIMITER_QUOTES_RE.sub(
+            lambda q: q.group(1) or q.group(2) or q.group(3) or '', m.group())
+        self.pending.append((delimiter, bool(dash), delimiter != m.group()))
+
+    def bodies(self, closer):
+        """Read past the body of each heredoc opened on the line just ended. A
+        delimiter that never appears takes the rest, as in bash.
+
+        A body inside double quotes is part of a word a classifier reads, as in
+        `--body "$(cat <<'EOF' …)"`, so it is kept, with the quotes in it
+        escaped for shlex. One holding a `$(…)` that bash runs is left as
+        written, since escaping would hide a command shlex splits out of it."""
+        pending, self.pending = self.pending, []
+        for delimiter, dash, quoted in pending:
+            start = self.i
+            while self.i < self.end:
+                line = self.line(joins=not quoted)
+                text = line.replace('\\\n', '') if not quoted else line
+                text = text.lstrip('\t') if dash else text
+                if text.rstrip('\n') == delimiter:
+                    self.i += len(line)
+                    break
+                if closer == ')' and text.startswith(delimiter) \
+                        and text[len(delimiter):].lstrip(' \t')[:1] == ')':
+                    self.i += line.index(delimiter) + len(delimiter)
+                    break            # `EOF)` closes both
+                self.i += len(line)
+            body = self.text[start:self.i]
+            if self.double and self.shlex_in_quotes():
+                if quoted or not _LIVE_RE.search(body):
+                    body = re.sub(r'(["\\])', r'\\\1', body)
+                self.out.append(body)
+
+    def line(self, joins):
+        """The line at `i`, with its newline, and with the lines a trailing
+        backslash `joins` to it."""
+        end = self.i
+        while True:
+            end = self.text.find('\n', end, self.end) + 1
+            if not end:
+                return self.text[self.i:self.end]
+            line = self.text[self.i:end]
+            slashes = len(line) - 1 - len(line[:-1].rstrip('\\'))
+            if not joins or slashes % 2 == 0:
+                return line
+
+    def shlex_in_quotes(self):
+        """Whether shlex, which does not nest, has a double quote open here."""
+        lexer = _lexer(''.join(self.out))
+        try:
+            list(lexer)
+        except ValueError:
+            return lexer.state == '"'
+        return False
 
 
-def strip_heredoc_bodies(tokens):
-    """`tokens` with every heredoc body dropped, keeping the separators between
-    the lines that remain.
-
-    A `<<` token opens one and the token after it names the delimiter (`<<-EOF`
-    lexes the `-` onto that name; `<<<` is a here-string and is a different
-    token entirely). Several may open on one line, and bash reads their bodies
-    in order. A delimiter that never reappears takes the rest of the string
-    with it, which leaves the caller deferring — the safe direction for a hook
-    that either denies or asserts a push happened.
-    """
-    out, pending, active = [], [], None
-    for line, separator in _lines(tokens):
-        if active is not None:
-            if line == [active]:
-                active = pending.pop(0) if pending else None
-            continue
-        for i, token in enumerate(line):
-            if token == '<<' and i + 1 < len(line):
-                delimiter = line[i + 1].lstrip('-')
-                if delimiter:
-                    pending.append(delimiter)
-        out.extend(line)
-        if pending:
-            active = pending.pop(0)
-        if separator is not None:
-            out.append(separator)
-    return out
+def shell_tokens(command, lenient=False):
+    """`lex` over a command string without its heredoc bodies. A quote bash
+    could not balance either raises ValueError, or with `lenient` is retried a
+    line at a time."""
+    scan = _HeredocScan(command)
+    try:
+        if '<<' in command:
+            scan.commands()
+            command = ''.join(scan.out)
+        return lex(command)
+    except ValueError:
+        if not lenient:
+            raise
+    if '<<' in command:
+        command = ''.join(scan.out) + scan.text[scan.i:]
+    return lex_by_line(command)
 
 
 # Reserved words that can open a simple command without being its command word
@@ -474,14 +690,12 @@ def joined_commands(command, lenient=False):
     `cd` does not move the shell that runs the next command. `end` is the
     operator token that follows, '' for the last."""
     try:
-        tokens = lex(command)
+        tokens = shell_tokens(command, lenient)
     except ValueError:
-        if not lenient:
-            return []
-        tokens = lex_by_line(command)
+        return []
     groups, cur, join = [], [], ''
     bodies, body, target = _Bodies(), (), False
-    for token in strip_uncalled_functions(strip_heredoc_bodies(tokens)):
+    for token in strip_uncalled_functions(tokens):
         if not _is_operator(token):
             cur.append(token)
             continue
