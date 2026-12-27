@@ -121,7 +121,7 @@ _DELIMITER_RE = re.compile(
 _DELIMITER_QUOTES_RE = re.compile(
     r"""\$?'([^']*)'|\$?"((?:\\.|[^"\\])*)"|\\(.)""", re.S)
 # A substitution bash runs in a body whose delimiter is unquoted.
-_LIVE_RE = re.compile(r'(?<!\\)(?:\$\(|`)')
+_LIVE_RE = re.compile(r'(?<!\\)(?:\\\\)*(?:\$\(|`)')
 
 
 class _HeredocScan:

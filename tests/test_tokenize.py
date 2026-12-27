@@ -88,8 +88,10 @@ class HeredocBodies(unittest.TestCase):
                 '$(cat ' + start + body + end)
 
     def test_a_command_an_unquoted_body_runs_is_still_seen(self):
-        self.assertEqual(guard.classify_poll(
-            'x="$(cat <<EOF\n"$(gh run watch 5)"\nEOF\n)"'), 'gh_run_watch')
+        for slashes, poll in (('', 'gh_run_watch'), ('\\', None),
+                              ('\\\\', 'gh_run_watch'), ('\\\\\\', None)):
+            command = ('x="$(cat <<EOF\n"%s$(gh run watch 5)"\nEOF\n)"' % slashes)
+            self.assertEqual(guard.classify_poll(command), poll, command)
 
     def test_a_heredoc_in_a_brace_substitution(self):
         """bash 5.3's `${ command; }`, which older bash rejects, so it is out
