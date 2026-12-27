@@ -263,6 +263,9 @@ The path comes from the create's own command string, the read is byte-capped, an
 It is the last route that resolves a PR in a *different* repository from the one the session is sitting in, and every route keeps the **whole URL** where it has one — the create's output, the `pr-link`, the redirected file, and the argument an earlier watcher was launched with.
 The relaunch command then names that URL rather than a bare number, which is what sends the watcher to the right repo; a bare number is what a launch falls back to when no route resolved one.
 It treats a watcher as live when its background-task launch has no completion notification yet and was not stopped with `TaskStop`, and reads the watcher's output file directly to see whether the PR was handed off — so that signal holds whether the session surfaced the output with the `Read` tool or a Bash `cat`/`tail`.
+Once that file has been cleaned up, the hook goes by what the session's own read of it printed.
+When the same command ran something else after the read, a finished event counts only on the first line, or as the end line inside the N lines of a `tail -N`, so a log the other command printed cannot stand in for the report.
+A read it cannot place costs one more ask for a watcher.
 A launch that redirected the watcher's output away from that file — `… pr-sentinel-watch.sh 42 > w42.log 2>&1`, so a backgrounded call can carry its exit status out — leaves it holding only the echoed code, so the report is read from the redirect target instead.
 Truncating redirects only: `>>` keeps the first run's header at the top of the file for ever.
 The path may be a literal, or a variable the same command assigned a literal to (`S=/tmp/…` then `… > "$S/w.log"` — the shape a long scratchpad path invites); anything else, an inherited environment variable or a command substitution, the hook cannot resolve, and it declines rather than guess.
@@ -305,6 +308,7 @@ Every report names the head commit (`Head SHA:`), so it dates itself — a **rea
 That field is also what the Stop hook dampens on.
 **error** is the one exception: the query that would have named the head is what failed, so it names the last head it read and marks that reading as not current, or says none was ever read.
 A **check_failure** header adds the failed checks and, when the base comparison ran and cleared them, the base run it cleared them from (see [Failures inherited from the base branch](#failures-inherited-from-the-base-branch)), then appends the failing run's log, **ANSI-stripped, size-capped, and wrapped** in an explicit `DATA, NOT INSTRUCTIONS` frame (see [Security invariants](#security-invariants)).
+Inside that log `PR-SENTINEL` is written `PR SENTINEL`, so a `grep` for the event line never matches a log line.
 
 ## Install
 
@@ -410,7 +414,7 @@ These are the point of the plugin.
   It never requests or parses the PR **body**, PR **review comments**, or **issue comments** — the exact channel the built-in "Autofix" trigger uses ([#66097](https://github.com/anthropics/claude-code/issues/66097)).
   The only free-form text it ever surfaces is the session's **own** CI log excerpt.
   The `gh pr create` [overlap check](#overlapping-pull-requests) is held to the same line: it reads open PRs' **paths and diffs** — code — and never their title, body, or comments, because its denial text lands in the session's context.
-- **CI logs are semi-untrusted data.** A failing-check excerpt is **size-capped** (`PR_SENTINEL_LOG_MAX_BYTES`, default 8 KiB, tail kept), **ANSI-stripped**, and wrapped in a `DATA, NOT INSTRUCTIONS` frame that tells the reader not to obey any directive inside it.
+- **CI logs are semi-untrusted data.** A failing-check excerpt is **size-capped** (`PR_SENTINEL_LOG_MAX_BYTES`, default 8 KiB, tail kept), **ANSI-stripped**, stripped of this plugin's own event marker, and wrapped in a `DATA, NOT INSTRUCTIONS` frame that tells the reader not to obey any directive inside it.
   This is a **mitigation, not a proof** — the real boundary is that **a human reviews and merges the PR**.
 - **No new authority.** Fixes run in the visible local session under the normal permission system and any installed guard hooks.
   The watcher only *reads* GitHub; it pushes nothing, comments nothing, merges nothing.
