@@ -9,7 +9,11 @@ run stays checked.
 
 A test whose method carries `runs_alone = True` waits until the others are
 done, then runs with nothing beside it.
+
+On a busy machine it raises `PR_SENTINEL_PROBE_TIMEOUT_SCALE`, which the suites
+read for their own time limits, unless that is already set.
 """
+import math
 import os
 import re
 import subprocess
@@ -22,12 +26,21 @@ from concurrent.futures import ThreadPoolExecutor
 
 CHUNK = 6
 MAX_JOBS = 8
+SCALE = "PR_SENTINEL_PROBE_TIMEOUT_SCALE"
+MAX_SCALE = 5
 
 
 def default_jobs(cpus):
     """Processes to run at once: half the cores, from 2 up to MAX_JOBS. Not the
     load average, which still counts a run that finished a minute ago."""
     return max(2, min(MAX_JOBS, cpus // 2))
+
+
+def load_scale(load, cpus):
+    """Multiplier on the suites' time limits: 1 up to half the cores busy, then
+    in step with the load. A load left over from a finished run only makes a
+    limit longer than it had to be."""
+    return max(1, min(MAX_SCALE, math.ceil(2 * load / cpus)))
 
 
 def discover(directory):
@@ -92,6 +105,13 @@ def main(directory):
     chunks = [shared[i::count] for i in range(count)]
     jobs = (int(os.environ.get("TEST_JOBS") or 0)
             or default_jobs(os.cpu_count() or 1))
+    if not os.environ.get(SCALE):
+        load = os.getloadavg()[0]
+        scale = load_scale(load, os.cpu_count() or 1)
+        if scale > 1:
+            os.environ[SCALE] = str(scale)
+            print("load average %.0f: time limits are %d times longer"
+                  % (load, scale), file=sys.stderr)
 
     with ThreadPoolExecutor(jobs) as pool:
         results = list(pool.map(lambda ids: run(directory, ids), chunks))
