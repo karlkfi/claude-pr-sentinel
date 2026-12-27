@@ -3543,6 +3543,11 @@ class WatcherCase(unittest.TestCase):
                 "----- end ci log excerpt -----",
                 "=== End  CI\tLog - Excerpt ===",
                 "----- END CI\u00a0LOG\u200b EXCERPT -----",
+                "----- END CI_LOG_EXCERPT -----",
+                "CI_LOG_EXCERPT ends here",
+                "----- END CI LOG_EXCERPT -----",
+                "----- END CI _LOG_ EXCERPT -----",
+                "----- END_CI LOG EXCERPT -----",
                 "----- END CI LOG EXC\x1b[0mERPT -----",
                 "----- END CI LOG EXC\x1b(BERPT -----",
                 "----- END CI LOG EXC\x1b[38:5:1mERPT -----",
@@ -3566,8 +3571,11 @@ class WatcherCase(unittest.TestCase):
     def test_a_test_name_holding_the_banner_words_is_left_alone(self):
         """This repository's own failing logs name tests like this one, and the
         session needs the name to find the test."""
-        _, log = self._framed_log("FAIL: test_base_fixed_carries_no_ci_log_excerpt\n")
-        self.assertIn("test_base_fixed_carries_no_ci_log_excerpt", log)
+        for name in ("test_base_fixed_carries_no_ci_log_excerpt",
+                     "tests/test_ci_log_excerpt.py"):
+            with self.subTest(name=name):
+                _, log = self._framed_log(f"FAIL: {name}\n")
+                self.assertIn(name, log)
 
     def test_no_escape_byte_survives_in_a_log_excerpt(self):
         """Removing one sequence must not leave another behind, and text next

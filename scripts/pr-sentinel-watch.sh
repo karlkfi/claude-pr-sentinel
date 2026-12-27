@@ -1013,10 +1013,14 @@ checks_not_read() {
 # `PR-SENTINEL` is rewritten so no line of a log can pass for a report's own:
 # a `grep` of the report prints log lines with neither banner beside them.
 # The banners' own words are replaced so a log cannot close its frame. The match
-# is loose about case and separators because the reader is a model; `_` is not a
-# separator, so a test named `..._ci_log_excerpt` keeps its name.
+# is loose about case and separators because the reader is a model. Words joined
+# by `_` count only where no longer name runs into them, so a test named
+# `..._ci_log_excerpt` keeps its name.
 log_excerpt() {
-	local run_id="$1" raw stripped size sep='[^A-Za-z0-9_]+'
+	local run_id="$1" raw stripped size
+	local ci='[Cc][Ii]' log='[Ll][Oo][Gg]' excerpt='[Ee][Xx][Cc][Ee][Rr][Pp][Tt]'
+	local sep='[^A-Za-z0-9_]+' sep_or_underscore='[^A-Za-z0-9]+'
+	local instead='[banner words from the log]'
 	# Without `--repo`, gh looks the run up in the directory's own repository.
 	raw=$(gh run view "$run_id" \
 		--repo "${PR_HOST}/${QUEUE_OWNER}/${QUEUE_REPO}" \
@@ -1027,7 +1031,8 @@ log_excerpt() {
 	fi
 	stripped=$(printf '%s\n' "$raw" | strip_ansi |
 		LC_ALL=C sed -E -e 's/PR-SENTINEL/PR SENTINEL/g' \
-			-e "s/[Cc][Ii]${sep}[Ll][Oo][Gg]${sep}[Ee][Xx][Cc][Ee][Rr][Pp][Tt]/[banner words from the log]/g")
+			-e "s/${ci}${sep}${log}${sep}${excerpt}/${instead}/g" \
+			-e "s/(^|[^A-Za-z0-9_])${ci}${sep_or_underscore}${log}${sep_or_underscore}${excerpt}/\\1${instead}/g")
 	size=$(printf '%s' "$stripped" | wc -c | tr -d ' ')
 	if (( size > LOG_MAX_BYTES )); then
 		echo "(excerpt truncated to last ${LOG_MAX_BYTES} of ${size} bytes)"
