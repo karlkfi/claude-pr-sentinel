@@ -71,7 +71,7 @@ One prompt per release is the cheaper trade.
 
    Check the policy's own date here too, because nothing else does: it was behind in every release from v0.10.0 to v0.13.0.
    `Last updated` must not be earlier than the day of the last commit to change the file.
-   If it is, correct it through a PR like any other finding in this step:
+   If it is, correct it through a PR like any other finding in this step, dated the day that PR merges:
 
    ```
    grep 'Last updated' PRIVACY.md
@@ -109,12 +109,15 @@ One prompt per release is the cheaper trade.
 7. **Tag and push:**
 
    ```
+   git log --oneline origin/main..HEAD    # one line: the release commit
    git tag -a v<X.Y.Z> -m "v<X.Y.Z>"
-   git push origin HEAD:main v<X.Y.Z>
+   git push --atomic origin HEAD:main v<X.Y.Z>
    ```
 
    `HEAD:main` pushes the commit you just tagged, whatever branch you are on.
    Plain `main` pushes the local branch of that name, so from a worktree on another branch it can publish the tag and leave the release commit off `main`.
+   `HEAD:main` also pushes every other unmerged commit on the branch, so stop if the log prints more than one line.
+   `--atomic` pushes both or neither: without it, a `main` that moved since step 1 rejects the commit and still publishes the tag.
 
    Name the tag rather than reaching for `--tags`, which pushes **every** local tag — an abandoned release candidate or a tag from another clone rides along and cannot be taken back once consumers pin it.
 
