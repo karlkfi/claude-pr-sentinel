@@ -148,16 +148,17 @@ class RunParallel(unittest.TestCase):
         """(exit code, stderr) of the runner on a machine whose load average is
         `load`, over one test that fails with the scale it was given."""
         env = dict(os.environ)
-        env.pop(run_parallel.SCALE, None)
+        env.pop("PR_SENTINEL_PROBE_TIMEOUT_SCALE", None)
         if scale is not None:
-            env[run_parallel.SCALE] = scale
+            env["PR_SENTINEL_PROBE_TIMEOUT_SCALE"] = scale
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "test_sample.py").write_text(textwrap.dedent("""
                 import os, unittest
                 class T(unittest.TestCase):
                     def test_a(self):
-                        self.fail("scale=%%s" %% os.environ.get(%r))
-                """ % run_parallel.SCALE), encoding="utf-8")
+                        self.fail("scale=%s;" % os.environ.get(
+                            "PR_SENTINEL_PROBE_TIMEOUT_SCALE"))
+                """), encoding="utf-8")
             code = ("import os, sys\n"
                     "sys.path.insert(0, %r)\n"
                     "import run_parallel\n"
@@ -172,18 +173,19 @@ class RunParallel(unittest.TestCase):
     def test_a_busy_machine_gives_the_tests_a_scale_and_says_so(self):
         rc, err = self.run_at_load(12.0)
         self.assertEqual(rc, 1)
-        self.assertIn("scale=3", err)
-        self.assertIn("load average 12: time limits are 3 times longer", err)
+        self.assertIn("scale=3;", err)
+        self.assertIn("load average 12: watcher and overlap time limits are "
+                      "3 times longer", err)
 
     def test_a_quiet_machine_leaves_the_scale_unset(self):
         _, err = self.run_at_load(4.0)
-        self.assertIn("scale=None", err)
-        self.assertNotIn("time limits are", err)
+        self.assertIn("scale=None;", err)
+        self.assertNotIn("load average", err)
 
     def test_a_scale_already_set_is_kept(self):
         _, err = self.run_at_load(40.0, scale="2")
-        self.assertIn("scale=2", err)
-        self.assertNotIn("time limits are", err)
+        self.assertIn("scale=2;", err)
+        self.assertNotIn("load average", err)
 
 
 if __name__ == "__main__":

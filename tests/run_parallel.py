@@ -10,8 +10,9 @@ run stays checked.
 A test whose method carries `runs_alone = True` waits until the others are
 done, then runs with nothing beside it.
 
-On a busy machine it raises `PR_SENTINEL_PROBE_TIMEOUT_SCALE`, which the suites
-read for their own time limits, unless that is already set.
+On a busy machine it raises `PR_SENTINEL_PROBE_TIMEOUT_SCALE` unless that is
+already set. The watcher and overlap suites multiply their time limits by it;
+the other suites' limits are fixed.
 """
 import math
 import os
@@ -37,9 +38,8 @@ def default_jobs(cpus):
 
 
 def load_scale(load, cpus):
-    """Multiplier on the suites' time limits: 1 up to half the cores busy, then
-    in step with the load. A load left over from a finished run only makes a
-    limit longer than it had to be."""
+    """Time limit multiplier: 1 up to half the cores busy, then in step with
+    the load. A load left over from a finished run can raise it needlessly."""
     return max(1, min(MAX_SCALE, math.ceil(2 * load / cpus)))
 
 
@@ -110,8 +110,8 @@ def main(directory):
         scale = load_scale(load, os.cpu_count() or 1)
         if scale > 1:
             os.environ[SCALE] = str(scale)
-            print("load average %.0f: time limits are %d times longer"
-                  % (load, scale), file=sys.stderr)
+            print("load average %.0f: watcher and overlap time limits are "
+                  "%d times longer" % (load, scale), file=sys.stderr)
 
     with ThreadPoolExecutor(jobs) as pool:
         results = list(pool.map(lambda ids: run(directory, ids), chunks))
