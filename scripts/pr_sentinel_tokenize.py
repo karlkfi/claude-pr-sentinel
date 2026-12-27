@@ -680,6 +680,70 @@ def left_body(moved_in, body):
     return (body or ())[:len(moved_in)] != moved_in
 
 
+# The operators in one token, since the lexer joins a run of them: `&&(`. A
+# redirect's `&` or `|` is matched with it, so it is not read as a job or pipe.
+_OPERATOR_RE = re.compile(
+    r'&>>?|[<>]&|>\||[<>]+|&&|\|\||\|&|;;&|;[;&]|[;&|()\n]')
+
+
+class _Shells:
+    """The subshells in a command, as `spans`: each a (start, end) range of
+    the simple commands that run in it. A `( … )` or `$(…)` is one, and so are
+    each stage of a pipe and the list before a `&`."""
+
+    def __init__(self):
+        self.spans = []
+        self.frames = []
+        self.last = ''
+        self.open('', 0)
+
+    def open(self, kind, at):
+        """Enter a `(`, or a compound command (`{`), whose first is `at`."""
+        self.frames.append({'kind': kind, 'start': at, 'list': at,
+                            'stage': at, 'piped': False})
+
+    def end_stage(self, at, piped=False):
+        frame = self.frames[-1]
+        if piped or frame['piped']:
+            self.spans.append((frame['stage'], at))
+        frame['stage'], frame['piped'] = at, piped
+
+    def enter(self, depth, at):
+        """Match the compound commands open around command `at` to `depth`."""
+        while sum(f['kind'] == '{' for f in self.frames) < depth:
+            self.open('{', at)
+        while self.frames[-1]['kind'] == '{' and \
+                sum(f['kind'] == '{' for f in self.frames) > depth:
+            self.frames.pop()
+        self.last = ''
+
+    def operator(self, token, at):
+        """Read an operator token that follows the first `at` commands."""
+        for op in _OPERATOR_RE.findall(token):
+            if op == '\n' and self.last in ('|', '|&', '&&', '||'):
+                continue             # the list goes on over the line break
+            self.last = op
+            if op in ('|', '|&'):
+                self.end_stage(at, piped=True)
+            elif op == '(':
+                self.open('(', at)
+            elif '<' not in op and '>' not in op:
+                self.end_stage(at)
+                frame = self.frames[-1]
+                if op == '&':
+                    self.spans.append((frame['list'], at))
+                if op not in ('&&', '||', ')'):
+                    frame['list'] = at
+                if op == ')' and frame['kind'] == '(':   # else a `case` pattern
+                    self.spans.append((self.frames.pop()['start'], at))
+
+
+def subshells(command, lenient=False):
+    """The (start, end) ranges of `joined_commands(command)` that each run in a
+    subshell. A `cd` in one moves only the commands in the same range."""
+    return _parse(command, lenient)[1]
+
+
 def joined_commands(command, lenient=False):
     """`simple_commands`, each as (join, body, argv, end). `join` is '&&' or '||'
     when the command is the right side of one, else ''. A redirect's target is
@@ -689,12 +753,18 @@ def joined_commands(command, lenient=False):
     first, `()` for none, or is None in a function's or `coproc`'s body, whose
     `cd` does not move the shell that runs the next command. `end` is the
     operator token that follows, '' for the last."""
+    return _parse(command, lenient)[0]
+
+
+def _parse(command, lenient):
+    """(`joined_commands`, `subshells`) for a command string."""
     try:
         tokens = shell_tokens(command, lenient)
     except ValueError:
-        return []
+        return [], []
     groups, cur, join = [], [], ''
     bodies, body, target = _Bodies(), (), False
+    shells = _Shells()
     for token in strip_uncalled_functions(tokens):
         if not _is_operator(token):
             cur.append(token)
@@ -702,8 +772,10 @@ def joined_commands(command, lenient=False):
         flushed = bool(cur)
         if cur:
             body = body if target else bodies.enter(join, cur)
+            shells.enter(len(bodies.stack), len(groups))
             groups.append((join, body, cur, token))
             cur = []
+        shells.operator(token, len(groups))
         if token.startswith('()') and flushed \
                 and not groups[-1][2][-1].endswith(('$', '=')):
             bodies.defining = True
@@ -716,4 +788,4 @@ def joined_commands(command, lenient=False):
     if cur:
         body = body if target else bodies.enter(join, cur)
         groups.append((join, body, cur, ''))
-    return groups
+    return groups, shells.spans

@@ -288,6 +288,103 @@ class ReservedWordCdUnit(unittest.TestCase):
             self.assertEqual(guard.pr_create_cwd("/a", cmd), "/a", cmd)
 
 
+class CdShellUnit(unittest.TestCase):
+    """Where a `gh pr create` runs when a `cd` before it may not have run, or
+    ran in another shell (Q101). An unknown directory declines the check."""
+
+    MOVES = (
+        "cd /b; {create}",
+        "cd /b && {create} | cat",
+        "cd /b && {create} &\nwait",
+        "cd /b 2>&1 && {create}",
+        "cd /b &>/dev/null; {create}",
+        "cd /b || exit; {create}",
+        "true && cd /b && {create}",
+        "true | cat; cd /b && {create}",
+        "true & cd /b && {create}",
+        "cd /b; true & {create}",
+        "true |\ncat\ncd /b && {create}",
+        "T=$(true | cat); cd /b && {create}",
+        "cd /b && T=$(true | cat) && {create}",
+        "cd /b && ( {create} )",
+        "( cd /b && {create} )",
+        "( cd /b && {create} | cat )",
+        "true | { cd /b; {create}; }",
+        "{ cd /b; {create}; } | cat",
+        "{ true | cat; }; cd /b; {create}",
+        "(case x in x) cd /b; {create};; esac)",
+        "cd /b && cat <<'EOF'\n(a) | b & c\nEOF\n{create}",
+        "pushd /b >/dev/null && {create}",
+    )
+    STAYS = (
+        "false && cd /b; {create}",
+        "true || cd /b; {create}",
+        "false && cd /b || {create}",
+        "(cd /b); {create}",
+        "(cd /b) && {create}",
+        "(cd /b; true); {create}",
+        "T=$(cd /b\ntrue | cat); {create}",
+        "( (cd /b); {create} )",
+        "T=$(cd /b); {create}",
+        "cat <(cd /b) && {create}",
+        "true | cd /b; {create}",
+        "true |\ncd /b\n{create}",
+        "true |& cd /b; {create}",
+        "cd /b | cat; {create}",
+        "cd /b 2>/dev/null | cat && {create}",
+        "true | { cd /b; }; {create}",
+        "{ cd /b; } | cat; {create}",
+        "{ :; cd /b; } 2>&1 | cat; {create}",
+        "if true; then :; fi | { cd /b; }; {create}",
+        "cd /b & {create}",
+        "true; cd /b && true & {create}",
+        "{ cd /b; } & {create}",
+        "if (cd /b); then {create}; fi",
+        "if true | cd /b; then {create}; fi",
+        "(case x in x) cd /b;; esac); {create}",
+        "(case x in (x) cd /b;; esac); {create}",
+    )
+
+    def cwd(self, template):
+        return guard.pr_create_cwd(
+            "/a", template.replace("{create}", "gh pr create --fill"))
+
+    def test_a_cd_in_the_creates_own_shell_moves_it(self):
+        for template in self.MOVES:
+            self.assertEqual(self.cwd(template), "/b", template)
+
+    def test_a_cd_that_does_not_move_the_create_names_nowhere(self):
+        for template in self.STAYS:
+            self.assertIsNone(self.cwd(template), template)
+
+    def test_a_popd_names_nowhere(self):
+        self.assertIsNone(self.cwd("pushd /b && popd && {create}"))
+
+    def test_a_pushd_drops_the_branch_a_checkout_before_it_named(self):
+        self.assertEqual(guard.pr_create_head(
+            "git checkout x && pushd /b && gh pr create"), "")
+
+    def test_bash_agrees(self):
+        """bash is the oracle for both tables: it prints where each runs."""
+        if subprocess.run(["bash", "-c", "((BASH_VERSINFO[0] >= 4))"],
+                          check=False).returncode:
+            self.skipTest("needs bash 4+ for `|&`")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            a, b, out = (os.path.join(tmp, name) for name in ("a", "b", "out"))
+            os.mkdir(a)
+            os.mkdir(b)
+            for templates, want in ((self.MOVES, b), (self.STAYS, a)):
+                for template in templates:
+                    script = template.replace("/b", b).replace(
+                        "{create}", "pwd > " + out)
+                    subprocess.run(["bash", "--norc", "-c", script + "\nwait"],
+                                   cwd=a, capture_output=True, timeout=30)
+                    with open(out) as fh:
+                        self.assertEqual(fh.read().strip(), want, template)
+                    os.remove(out)
+
+
 class InlineOverrideUnit(unittest.TestCase):
     """The inline `PR_SENTINEL_OVERRIDE=<reason>` prefix — the only form of the
     escape hatch a session can reach from inside a Bash call."""

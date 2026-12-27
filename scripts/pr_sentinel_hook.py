@@ -448,37 +448,52 @@ def classify_command(argv, cwd=None):
     return None
 
 
-def detect_action(command, cwd=None):
-    """The most relevant action across all simple commands in the string, each
-    classified in the directory the `cd`s before it leave the shell in (Q51).
+def command_dirs(command, cwd, lenient=True, shells=None):
+    """Each simple command in the string as (argv, directory), the directory
+    being where the `cd`s before it leave the shell (Q51), or UNKNOWN_DIR.
     A `cd` in a branch or loop body may not have run, so the directory is
-    unknown once that body ends, which nudges (Q73). It is unknown at once
-    after a `cd` in a function or `coproc` body. A `cd` behind `&&` or `||`
-    counts only while `&&` joins it to the command: `a && cd x && git push`
-    pushes only if the `cd` ran (Q83)."""
-    scoped = _may_scope_a_cd(command)
-    action = None
+    unknown once that body ends (Q73). It is unknown at once after a `cd` in a
+    function or `coproc` body. A `cd` behind `&&` or `||` counts only while
+    `&&` joins it to the command: `a && cd x && git push` pushes only if the
+    `cd` ran (Q83).
+
+    `shells` is `tokenize.subshells(command)`: a `cd` in one of those ranges
+    counts until the range ends (Q101). Without it, any subshell in the string
+    makes every `cd` unknown."""
+    scoped = shells is None and _may_scope_a_cd(command)
     held = None   # the join of a `cd` known to have run only while `&&` follows
     moved_in = ()   # the body the last `cd` ran in
-    for join, body, group, _ in tokenize.joined_commands(command, lenient=True):
-        if held and not held == join == '&&' \
-                or tokenize.left_body(moved_in, body):
+    moved_at = None   # the index of the last `cd`
+    for n, (join, body, group, _) in enumerate(
+            tokenize.joined_commands(command, lenient)):
+        if (held and not held == join == '&&'
+                or tokenize.left_body(moved_in, body)
+                or moved_at is not None and any(
+                    start <= moved_at < end <= n for start, end in shells or ())):
             cwd, held, moved_in = UNKNOWN_DIR, None, ()
-        # `then git push` is a push and `then cd x` a cd: both readers below
-        # take the command after any reserved words (Q73) and wrappers (Q84).
+        # `then git push` is a push and `then cd x` a cd: every reader takes
+        # the command after any reserved words (Q73) and wrappers (Q84).
         argv = tokenize.split_command(group)[1]
-        kind = classify_command(argv, cwd)
-        if kind == 'pr_create':
-            return 'pr_create'   # strongest signal, short-circuit
-        if kind == 'git_push':
-            action = 'git_push'
+        yield argv, cwd
         moved = _after_cd(argv, cwd)
         if moved is cwd:
             continue
         if scoped or body is None:
             cwd = UNKNOWN_DIR
         else:
-            cwd, held, moved_in = moved, join, body
+            cwd, held, moved_in, moved_at = moved, join, body, n
+
+
+def detect_action(command, cwd=None):
+    """The most relevant action across all simple commands in the string, each
+    classified in the directory it runs in. An unknown directory nudges."""
+    action = None
+    for argv, here in command_dirs(command, cwd):
+        kind = classify_command(argv, here)
+        if kind == 'pr_create':
+            return 'pr_create'   # strongest signal, short-circuit
+        if kind == 'git_push':
+            action = 'git_push'
     return action
 
 
