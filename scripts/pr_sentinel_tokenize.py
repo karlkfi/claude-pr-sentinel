@@ -105,14 +105,19 @@ def _is_operator(token):
     return bool(token) and all(c in OPERATOR_CHARS for c in token)
 
 
+# bash's own separators. `\s` and `isspace` would add a carriage return, which
+# bash keeps in a word, a delimiter included.
+_BREAKS = ' \t' + OPERATOR_CHARS
+
 _PLAIN_RE = re.compile(r'''[^\s;()<>|&\\'"`$#}]+''')
 _SINGLE_RE = re.compile(r"'[^']*'")
 _ANSI_C_RE = re.compile(r"\$'(?:\\.|[^'\\])*'", re.S)
 _BACKTICK_RE = re.compile(r'`(?:\\.|[^`\\])*`', re.S)
+_FUNSUB_RE = re.compile(r'\$\{[ \t\n|]')   # bash 5.3's `${ command; }`
 _HEREDOC_RE = re.compile(r'<<(-?)(?:[ \t]|\\\n)*')
 _DELIMITER_RE = re.compile(
     r"""(?:\\.|\$?'[^']*'|\$?"(?:\\.|[^"\\])*"|\$\([^)]*\)|`[^`]*`"""
-    r"""|[^\s;()<>|&'"\\`])+""", re.S)
+    r"""|[^ \t\n;()<>|&'"\\`])+""", re.S)
 _DELIMITER_QUOTES_RE = re.compile(
     r"""\$?'([^']*)'|\$?"((?:\\.|[^"\\])*)"|\\(.)""", re.S)
 # A substitution bash runs in a body whose delimiter is unquoted.
@@ -150,22 +155,30 @@ class _HeredocScan:
 
     def commands(self, closer=''):
         """Copy commands up to and including `closer`, or to the end."""
-        nest = []            # each `(` and `case` still open
+        nest = []            # each `(`, `{` and `case` still open
         start = None         # where the word at `i` began
         first = True         # whether that word is in command position
         while self.i < self.end:
             c = self.text[self.i]
-            if start is not None and (c.isspace() or c in OPERATOR_CHARS):
+            if start is not None and c in _BREAKS:
                 word = self.text[start:self.i]
                 if first and word == 'case':
                     nest.append(word)
                 elif first and word == 'esac' and nest[-1:] == ['case']:
                     nest.pop()
+                elif first and word == '{' and closer == '}':
+                    nest.append(word)
                 start, first = None, first and word in RESERVED_PREFIX
             if c == '#' and start is None:
                 newline = self.text.find('\n', self.i, self.end)
                 self.take(self.end if newline < 0 else newline)
-            elif c.isspace() or c in OPERATOR_CHARS:
+            elif c == '}' == closer and first and start is None:
+                self.take(self.i + 1)
+                if not nest:
+                    return
+                nest.pop()
+                first = False
+            elif c in _BREAKS:
                 first = c not in ' \t<>' or first
                 if self.at('<<'):
                     self.heredoc()
@@ -179,7 +192,7 @@ class _HeredocScan:
                         nest.append(c)
                     elif c == ')' and nest[-1:] == ['(']:
                         nest.pop()
-                    elif c == ')' and closer and not nest:
+                    elif c == ')' == closer and not nest:
                         return
             else:
                 if start is None:
@@ -209,10 +222,9 @@ class _HeredocScan:
         elif self.at('$((') and self.arithmetic(self.i + 3):
             pass
         elif self.at('$('):
-            self.take(self.i + 2)
-            outer, self.pending = self.pending, []
-            self.commands(')')
-            self.pending += outer
+            self.substitution(')')
+        elif _FUNSUB_RE.match(self.text, self.i, self.end):
+            self.substitution('}')
         elif self.at('${'):
             self.take(self.i + 2)
             while not self.at('}'):
@@ -223,6 +235,12 @@ class _HeredocScan:
         else:
             return False
         return True
+
+    def substitution(self, closer):
+        self.take(self.i + 2)
+        outer, self.pending = self.pending, []
+        self.commands(closer)
+        self.pending += outer
 
     def double_quoted(self):
         self.take(self.i + 1)
@@ -293,7 +311,7 @@ class _HeredocScan:
                 if text.rstrip('\n') == delimiter:
                     self.i += len(line)
                     break
-                if closer and text.startswith(delimiter) \
+                if closer == ')' and text.startswith(delimiter) \
                         and text[len(delimiter):].lstrip(' \t')[:1] == ')':
                     self.i += line.index(delimiter) + len(delimiter)
                     break            # `EOF)` closes both

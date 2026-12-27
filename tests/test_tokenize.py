@@ -91,6 +91,17 @@ class HeredocBodies(unittest.TestCase):
         self.assertEqual(guard.classify_poll(
             'x="$(cat <<EOF\n"$(gh run watch 5)"\nEOF\n)"'), 'gh_run_watch')
 
+    def test_a_heredoc_in_a_brace_substitution(self):
+        """bash 5.3's `${ command; }`, which older bash rejects, so it is out
+        of the corpus `ReservedWordsAgainstBash` runs."""
+        for start, end in (('${ ', '}'), ('${| ', '}'), ('"${ ', '}"'),
+                           ('"${ { :; }; ', '}"'), ('"${ echo }; ', '}"')):
+            command = ("x=" + start + "cat <<'EOF'\nit's \" )\n}\n"
+                       "gh pr create\nEOF\n" + end)
+            self.assertFalse(guard.is_pr_create(command), command)
+            self.assertEqual(guard.classify_poll(command + _AFTER),
+                             'gh_run_watch', command)
+
     def test_a_string_bash_rejects_defers_or_retries(self):
         command = "cat <<'EOF'\nit's\ngit push\nEOF\necho \"\ngh pr create"
         self.assertEqual(tokenize.simple_commands(command), [])
@@ -352,6 +363,9 @@ HEREDOC_CORPUS = (
     'echo "<<EOF" \'<<EOF\' \\<\\<EOF' + _AFTER,
     "true # <<EOF it's" + _AFTER,
     'cat <<<EOF' + _AFTER,
+    # bash breaks words at a space, a tab and a newline, and nothing else blank.
+    "cat <<'EOF'\r\nit's\r\nEOF\r" + _AFTER,
+    "echo \u3000#b <<'EOF'\ngh run watch 5\nEOF",
     'x=${y:-<<EOF}' + _AFTER,
     'x=`cat <<EOF`' + _AFTER,
     "echo it\\'s; cat <<'EOF'\nit's\nEOF" + _AFTER,
