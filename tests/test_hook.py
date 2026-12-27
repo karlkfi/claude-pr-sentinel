@@ -865,6 +865,11 @@ class PushDirectory(unittest.TestCase):
                     "pushd " + self.scratch + " && git push origin x"):
             self.assertIsNone(hook.detect_action(cmd, self.forge), cmd)
 
+    def test_pushd_n_leaves_the_push_where_it_was(self):
+        self.assertEqual(hook.detect_action(
+            "pushd -n " + self.scratch + " && git push origin x", self.forge),
+            "git_push")
+
     def test_cd_into_a_forge_repo_nudges(self):
         # The quiet direction: a real PR push read in a scratch session's repo.
         self.assertEqual(hook.detect_action(

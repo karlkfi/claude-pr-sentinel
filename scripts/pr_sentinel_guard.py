@@ -94,6 +94,7 @@ import sys
 # whether this file is run as a script or loaded by path (as the tests load it).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pr_sentinel_watchers as watchers   # noqa: E402
+import pr_sentinel_hook as hook           # noqa: E402
 import pr_sentinel_overlap as overlap     # noqa: E402
 import pr_sentinel_tokenize as tokenize   # noqa: E402
 
@@ -561,20 +562,7 @@ def pr_create_head(command, lenient=False):
 
 def _is_cd(group):
     argv = _strip_env_prefix(list(group))
-    return bool(argv) and argv[0] == 'cd'
-
-
-def _cd_target(group, here):
-    """The directory a `cd` lands in from `here`, or None when the command
-    alone cannot say — `cd -`, a variable, a substitution."""
-    operands = [a for a in _strip_env_prefix(list(group))[1:]
-                if a not in ('-L', '-P', '-e', '--')]
-    if not operands:
-        return os.path.expanduser('~')
-    target = operands[0]
-    if target == '-' or '$' in target or '`' in target:
-        return None
-    return os.path.normpath(os.path.join(here, os.path.expanduser(target)))
+    return bool(argv) and argv[0] in ('cd', 'pushd', 'popd')
 
 
 def pr_create_cwd(cwd, command, lenient=False):
@@ -583,20 +571,12 @@ def pr_create_cwd(cwd, command, lenient=False):
     The hook runs before the command does, so in `cd ../fork && gh pr create`
     the session's directory is still the old checkout, and judging from there
     compares another repo's branch against another repo's open PRs."""
-    here, moved_in = cwd, ()
-    for _, body, group, _ in tokenize.joined_commands(command, lenient):
-        if tokenize.left_body(moved_in, body):
-            return None                  # the last `cd` may not have run
-        if _is_gh_pr_create(group):
-            return here
-        if _is_cd(group):
-            if body is None:
-                return None              # in a function or `coproc` body
-            moved_in = body
-            here = _cd_target(group, here or '.')
-            if here is None:
-                return None
-    return here
+    here = cwd
+    shells = tokenize.subshells(command, lenient)
+    for argv, here in hook.command_dirs(command, cwd, lenient, shells):
+        if _is_gh_pr_create(argv):
+            break
+    return None if here is hook.UNKNOWN_DIR else here
 
 
 def create_overlaps(cwd, command, lenient=False):
