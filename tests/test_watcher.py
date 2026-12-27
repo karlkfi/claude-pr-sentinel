@@ -571,17 +571,18 @@ class WatcherCase(unittest.TestCase):
         0.8s against a 4s cap, and the whole watch runs well past 4s. The gap
         between the two is the margin for the watcher's own work between
         calls, which load stretches too: at 0.3s against 2s it ran out at load
-        average 100."""
+        average 100. The timeout scale multiplies both, so it widens that
+        margin and the watch still outlasts its cap."""
+        scale = timeout_scale()
+        cap = 4 * scale
         start = time.monotonic()
         rc, out, _ = self.run_watcher(
-            self.POLLING, timeout=4, virtual_clock=True,
-            env={"PR_SENTINEL_TIMEOUT": "4", "GH_STUB_DELAY": "0.8"})
-        self.assertGreater(time.monotonic() - start, 4)
+            self.POLLING, timeout=cap, virtual_clock=True,
+            env={"PR_SENTINEL_TIMEOUT": "4",
+                 "GH_STUB_DELAY": str(0.8 * scale)})
+        self.assertGreater(time.monotonic() - start, cap)
         self.assertEqual(rc, 0)
         self.assertIn("PR-SENTINEL EVENT: timeout", out)
-
-    # Its 4s cap is real time that no timeout scale stretches (Q103).
-    test_a_slow_watch_that_keeps_polling_is_not_capped.runs_alone = True
 
     def test_a_real_clock_watch_that_keeps_polling_is_still_capped(self):
         """The idle bound is the virtual clock's alone. On the real clock `gh`
