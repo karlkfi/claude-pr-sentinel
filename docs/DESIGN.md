@@ -472,21 +472,21 @@ It solves its two sub-problems **without a network call and without reading the 
   The closing banner matters as much as the opening one: a `tail` can start inside the log, where a forged marker has nothing above it to give it away.
   A marker also has to be a whole line, because a job's name appears both ahead of each log line and in the report's own `Failed checks:` line.
   And every event in one read that ends a watch has to be a finished one, so a `check_failure` above a `ready` rules the `ready` out.
+  The same holds across a session's separate reads of one report, unless two launches wrote their reports to the same log.
   And only the *terminal* markers count, never the `ready_watching` / `blocked_watching` notices of a `PR_SENTINEL_WATCH_UNTIL=closed` watch (see [above](#why-ready-ends-the-watch-by-default-and-what-closed-mode-changes)).
 
   When the output file is gone, the hook goes by what the session's own read of it printed, and the question becomes which of those lines the report wrote.
   The call has to open with the read, after nothing but a `cd`: a `cat`, `head`, `tail`, `grep` or `sed` of that one file, optionally piped through more of the same.
   If nothing else ran, everything printed came from the report.
   A `tail` that reached the end of it, with nothing filtering it and nothing cut by the harness, may then be read by its `PR-SENTINEL END:` line alone, and every such line has to name a finished event.
-  If something ran after the read, it may have printed a log, so the first marker in the result counts only where the report must have put it: the event on line 1, or the end line on line N of a `tail -N`.
+  If something ran after the read, it may have printed a log, so the first marker in the result counts only where the report must have put it: the event on line 1, or the end line and the `[exited with code 0]` the harness adds after it, both within the N lines of a `tail -N`.
   That second case never supplies a report for [dampening](#the-ask-the-session-cannot-act-on), and is refused when stderr was discarded, which would hide that the file was already gone.
   A list of commands that cannot print a log was rejected: `gh api`, `git` and `python3` all appear beside real reads, and each can print one.
   Measured 2026-12-27 over 2,518 local transcripts that launched a watcher, this still recognises 4,700 of the 5,051 finished reports the looser rule did; each of the rest costs one ask, and only if its file is gone.
-  Two gaps remain.
-  An output file that held no report at all, read beside a command whose log puts a forged marker on exactly the right line, still concludes.
-  And a report from an older watcher has neither the rewriting nor the end line.
-  A slice of its log can still pass a forged marker if the size cap cut a line right before it, though `gh` puts the job and step names ahead of every uncut line.
-  A `tail -N` of it that starts on a blank line, which the harness drops, moves the next command's first line up to line N.
+  Three gaps remain.
+  A read that printed nothing of a report, because the file held none or because the options skipped past it, still concludes when the next command's log puts a forged marker in exactly the right place.
+  And a report from an older watcher has no rewriting, so a slice of its log can still pass a forged marker if the size cap cut a line right before it; `gh` puts the job and step names ahead of every uncut line.
+  Last, the rewriting covers the log and not the header, so a job named `PR-SENTINEL EVENT: ready` reaches the `Failed checks:` line, where only a `grep -o` for the marker would print it as a line of its own.
 
 Check status can't be verified locally (that needs a network call), so "checks pending" is approximated as "opened, not handed off, unwatched"; the block is safe because it fires **at most once per stop-chain** and only asks the session to launch the watcher, which then authoritatively determines check state.
 It respects `stop_hook_active` — a stop that is itself the continuation of a prior block is allowed straight through — so a single chain can never loop, and it **fails open** on any uncertainty (unparseable input, unreadable transcript, no resolvable PR).

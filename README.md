@@ -264,7 +264,7 @@ It is the last route that resolves a PR in a *different* repository from the one
 The relaunch command then names that URL rather than a bare number, which is what sends the watcher to the right repo; a bare number is what a launch falls back to when no route resolved one.
 It treats a watcher as live when its background-task launch has no completion notification yet and was not stopped with `TaskStop`, and reads the watcher's output file directly to see whether the PR was handed off — so that signal holds whether the session surfaced the output with the `Read` tool or a Bash `cat`/`tail`.
 Once that file has been cleaned up, the hook goes by what the session's own read of it printed.
-When the same command ran something else after the read, a finished event counts only on the first line, or as the end line exactly where `tail -N` puts it, so a log the other command printed cannot stand in for the report.
+When the same command ran something else after the read, a finished event counts only on the first line, or as the end line inside the N lines of a `tail -N`, so a log the other command printed cannot stand in for the report.
 A read it cannot place costs one more ask for a watcher.
 A launch that redirected the watcher's output away from that file — `… pr-sentinel-watch.sh 42 > w42.log 2>&1`, so a backgrounded call can carry its exit status out — leaves it holding only the echoed code, so the report is read from the redirect target instead.
 Truncating redirects only: `>>` keeps the first run's header at the top of the file for ever.

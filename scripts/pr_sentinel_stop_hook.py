@@ -196,6 +196,9 @@ END_MARKER_RE = re.compile(r'^PR-SENTINEL END: ([\w-]+)$', re.MULTILINE)
 # Either marker, as a command prints it.
 _MARKER_RE = re.compile(r'^PR-SENTINEL (EVENT|END): ([\w-]+)$', re.MULTILINE)
 
+# What the harness adds to a task's output file once the task has exited.
+_EXIT_LINES_RE = re.compile(r'\n\n\[exited with code \d+\]$', re.MULTILINE)
+
 # What the harness leaves where it cut a long tool result, which may have
 # dropped the report's real last line.
 _CUT_RESULT_RE = re.compile(
@@ -538,13 +541,20 @@ def _shows_log(text):
     return LOG_EXCERPT_BANNER in text or LOG_EXCERPT_END in text
 
 
+def _shows_unfinished(text):
+    """True if `text` holds a report on a PR that is not finished: one that
+    embeds a log, or ended on an event that leaves the PR open."""
+    events = {*ANY_EVENT_RE.findall(text), *END_MARKER_RE.findall(text)}
+    return _shows_log(text) or bool(events - NOTICE_EVENTS - CONCLUDED_EVENTS)
+
+
 def _reports_concluded(text):
     """True if this report text says its PR is finished.
 
     Every event that ends a run has to agree, so a forged `ready` from the log
     cannot overrule the `check_failure` a `grep` printed above it."""
-    ended = set(ANY_EVENT_RE.findall(text)) - NOTICE_EVENTS
-    return bool(ended) and ended <= CONCLUDED_EVENTS and not _shows_log(text)
+    return (not CONCLUDED_EVENTS.isdisjoint(ANY_EVENT_RE.findall(text))
+            and not _shows_unfinished(text))
 
 
 _WORD = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|<>()]+)"""
@@ -590,9 +600,11 @@ def _read_concludes(command, path, text):
 
     When other commands ran after the read, one of them may have printed a log,
     so a marker counts only where the report itself must have put it: the event
-    on the first line, or the end marker on the last line `tail` was asked for.
-    Discarding stderr hides that the file was gone and shifts the second
-    command's output up to those places."""
+    on the first line, or the end marker with the harness's exit lines after it,
+    all within the lines `tail` was asked for. The marker alone is not enough:
+    the harness drops a blank first line, which moves the next command's output
+    up by one. Discarding stderr hides that the file was gone, which moves it
+    all the way up."""
     read = _report_read(command, path)
     if read is None or _shows_log(text):
         return False
@@ -609,7 +621,8 @@ def _read_concludes(command, path, text):
     line = text.count('\n', 0, marker.start()) + 1
     if marker[1] == 'EVENT':
         return line == 1 and not read['picks']
-    return whole and line == _tail_lines(tail)
+    return (whole and _EXIT_LINES_RE.match(text, marker.end()) is not None
+            and line + 2 <= (_tail_lines(tail) or 0))
 
 
 def _report_signature(text):
@@ -775,8 +788,9 @@ def _outfile_text(path, fallback_by_path, not_before=None):
 
 def _transcript_report_texts(path, wanted):
     """Report text recovered from the TRANSCRIPT for watcher output files that
-    are no longer on disk, as `{path: text}`, and the set of those paths a
-    read of which says the PR is finished (`_read_concludes`).
+    are no longer on disk, as `{path: text}`, the set of those paths a read of
+    which says the PR is finished (`_read_concludes`), and the set a read of
+    which says it is not (`_shows_unfinished`).
 
     The task output file is a temp file the plugin neither owns nor can keep: it
     can be reaped while the session that launched the watcher is still going, and
@@ -800,8 +814,9 @@ def _transcript_report_texts(path, wanted):
     it to the second would conclude a PR on another PR's report."""
     texts = {}
     concluded = set()
+    unfinished = set()
     if not wanted:
-        return texts, concluded
+        return texts, concluded, unfinished
     path_by_toolid = {}
     command_by_toolid = {}
     try:
@@ -841,12 +856,14 @@ def _transcript_report_texts(path, wanted):
                         if read and not read['rest'].strip():
                             texts[fp] = texts.get(fp, '') + '\n' \
                                 + _entry_text(obj, [b])
-                        if _read_concludes(cmd, fp,
-                                           '\n'.join(_block_texts([b]))):
+                        result = '\n'.join(_block_texts([b]))
+                        if _read_concludes(cmd, fp, result):
                             concluded.add(fp)
+                        if _shows_unfinished(result):
+                            unfinished.add(fp)
     except OSError:
-        return {}, set()
-    return texts, concluded
+        return {}, set(), set()
+    return texts, concluded, unfinished
 
 
 def _launch_report_text(candidates, fallback_by_path):
@@ -1041,16 +1058,21 @@ def _analyze(path):
     # Fallback text for a report file: any Read-tool read of it. Used only if
     # the file itself is gone; the direct read below is authoritative.
     known_paths = {c[0] for cs in report_files.values() for c in cs}
-    # Each read is judged on its own as well: a log reused across relaunches
-    # joins two runs' reports, and their events need not agree.
+    runs = collections.Counter(
+        p for cs in report_files.values() for p in {c[0] for c in cs})
     read_text_by_path = {}
     ended = set()
+    unfinished = set()
     for fp, text in reads:
         if fp in known_paths:
             read_text_by_path[fp] = \
                 read_text_by_path.get(fp, '') + '\n' + text
-            if _reports_concluded(text) and not os.path.exists(fp):
+            if os.path.exists(fp):
+                continue
+            if _reports_concluded(text):
                 ended.add(fp)
+            if _shows_unfinished(text):
+                unfinished.add(fp)
 
     # A report file that is GONE and was never surfaced with the Read tool: the
     # text can still be in the transcript, as the result of the `cat`/`tail`
@@ -1058,8 +1080,12 @@ def _analyze(path):
     # paths that have nothing left to read.
     missing = {p for p in known_paths
                if p not in read_text_by_path and not os.path.exists(p)}
-    recovered, recovered_ends = _transcript_report_texts(path, missing)
-    ended |= recovered_ends
+    recovered, more_ended, more_unfinished = \
+        _transcript_report_texts(path, missing)
+    # Two reads of one run's report cannot disagree unless one showed a forged
+    # marker. In a log reused across launches they can: each run has its own.
+    disputed = {p for p in unfinished | more_unfinished if runs[p] == 1}
+    ended = (ended | more_ended) - disputed
     for fp, text in recovered.items():
         read_text_by_path[fp] = read_text_by_path.get(fp, '') + '\n' + text
 
@@ -1076,7 +1102,8 @@ def _analyze(path):
         text = _launch_report_text(candidates, read_text_by_path)
         if not text:
             continue
-        if _reports_concluded(text):
+        if (_reports_concluded(text)
+                and disputed.isdisjoint(p for p, _ in candidates)):
             concluded.add(pr)
         sig = _report_signature(text)
         if sig is not None:
