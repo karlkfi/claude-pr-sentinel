@@ -103,6 +103,7 @@ One prompt per release is the cheaper trade.
 6. **Commit the bump and the notes directly to `main`** (the scoped direct-to-main exception), Conventional Commits, no Claude attribution:
 
    ```
+   git add docs/releases/v<X.Y.Z>.md    # new file, which commit -a skips
    git commit -am "chore(release): v<X.Y.Z>"
    ```
 
