@@ -69,6 +69,15 @@ One prompt per release is the cheaper trade.
    `tests/test_watcher.py` now fails a GraphQL read `PRIVACY.md` does not name, which closes that one shape.
    A REST path assembled from shell variables, a `--json` field, and everything either hook reads are still yours to catch here.
 
+   Check the policy's own date here too, because nothing else does: it was behind in every release from v0.10.0 to v0.13.0.
+   `Last updated` must not be earlier than the day of the last commit to change the file.
+   If it is, correct it through a PR like any other finding in this step:
+
+   ```
+   grep 'Last updated' PRIVACY.md
+   git log -1 --format=%ad --date=short -- PRIVACY.md
+   ```
+
    This is the same walk step 5 makes to write the notes, so make it once and keep the list.
    Reading the window back is also the only pass that sees it whole: reviewing a PR asks whether one change is sound against `main`, and a gap that appears only across changes passes that question every time.
 
@@ -88,6 +97,9 @@ One prompt per release is the cheaper trade.
    gh release view v<previous> --json body --jq .body
    ```
 
+   **Have an agent that did not write the notes check them against the diff before the maintainer reads them.** Give it the file and the `v<previous>..HEAD` range, and ask for claims the diff contradicts and for changes a user would notice that the notes leave out.
+   On v0.14.0 it found 19 problems in the draft, among them new refusals of `gh pr create` that the notes never mentioned.
+
 6. **Commit the bump and the notes directly to `main`** (the scoped direct-to-main exception), Conventional Commits, no Claude attribution:
 
    ```
@@ -98,8 +110,11 @@ One prompt per release is the cheaper trade.
 
    ```
    git tag -a v<X.Y.Z> -m "v<X.Y.Z>"
-   git push origin main v<X.Y.Z>
+   git push origin HEAD:main v<X.Y.Z>
    ```
+
+   `HEAD:main` pushes the commit you just tagged, whatever branch you are on.
+   Plain `main` pushes the local branch of that name, so from a worktree on another branch it can publish the tag and leave the release commit off `main`.
 
    Name the tag rather than reaching for `--tags`, which pushes **every** local tag — an abandoned release candidate or a tag from another clone rides along and cannot be taken back once consumers pin it.
 
