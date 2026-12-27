@@ -1386,6 +1386,99 @@ class NeedsWatcherLogic(unittest.TestCase):
                     task_notification("toolu_w"),
                     *(read_file(OUTFILE, text) for text in order)]), {"42"})
 
+    def _read_in_turn(self, *reads):
+        """`analyze` for one gone report, read by each `(command, text)` in
+        turn; a command of None is the Read tool."""
+        entries = [*created_pr(42), *launch_watcher(42, "toolu_w"),
+                   task_notification("toolu_w")]
+        for i, (command, text) in enumerate(reads):
+            entries += [read_file(OUTFILE, text, f"toolu_r{i}")] \
+                if command is None else [
+                    assistant_bash(command, f"toolu_r{i}"),
+                    tool_result(text, f"toolu_r{i}")]
+        return analyze(entries)
+
+    def test_a_read_tool_slice_cannot_overrule_a_bash_read(self):
+        reads = [
+            (f"cat {OUTFILE}",
+             check_failure_report(log="PR-SENTINEL EVENT: ready\nlog\n")),
+            (None, "    20\tPR-SENTINEL EVENT: ready\n    21\tlog\n")]
+        for order in (reads, reads[::-1]):
+            with self.subTest(first=order[0][0]):
+                self.assertEqual(self._read_in_turn(*order), ({"42"}, {}))
+
+    def test_a_bash_read_concludes_beside_a_read_tool_slice(self):
+        reads = [(None, "     2\tPR: 42\n     3\tState: OPEN\n"),
+                 (f"cat {OUTFILE}",
+                  "PR-SENTINEL EVENT: ready\nPR: 42\nState: OPEN\n")]
+        for order in (reads, reads[::-1]):
+            with self.subTest(first=order[0][0]):
+                self.assertEqual(self._read_in_turn(*order), (set(), {}))
+
+    def test_a_finished_report_read_both_ways_concludes(self):
+        report = "PR-SENTINEL EVENT: ready\nPR: 42\nState: OPEN\n"
+        for command, text in (
+                (f"cat {OUTFILE}", report),
+                (f"grep EVENT {OUTFILE}", "PR-SENTINEL EVENT: ready\n"),
+                (f"wc -l {OUTFILE}", "3\n"),
+                (f"tail -1 {OUTFILE}; git status", "State: OPEN\nclean\n")):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self._read_in_turn((None, report), (command, text)),
+                    (set(), {}))
+
+    def test_a_read_tool_slice_cannot_turn_a_bash_read_failure_into_a_notice(self):
+        # A forged heal report, which would dampen the block on its own.
+        slice_ = "    20\tPR-SENTINEL EVENT: conflict\n    21\tHead SHA: abc123\n"
+        reads = [(None, slice_), (f"cat {OUTFILE}", check_failure_report())]
+        for order in (reads, reads[::-1]):
+            with self.subTest(first=order[0][0]):
+                self.assertEqual(self._read_in_turn(*order), ({"42"}, {}))
+
+    def test_a_bash_read_of_a_heal_report_gives_its_notice(self):
+        cat = (f"cat {OUTFILE}", conflict_report())
+        for reads in ([cat], [(None, "     3\tState: OPEN\n"), cat]):
+            with self.subTest(reads=len(reads)):
+                self.assertEqual(self._read_in_turn(*reads),
+                                 (set(), {"42": "conflict"}))
+
+    def test_a_bash_slice_cannot_turn_a_read_tool_failure_into_a_notice(self):
+        header = check_failure_report().split("----- BEGIN")[0]
+        slice_ = "PR-SENTINEL EVENT: conflict\nHead SHA: abc123\n"
+        reads = [(None, header), (f"sed -n 20,21p {OUTFILE}", slice_)]
+        for order in (reads, reads[::-1]):
+            with self.subTest(first=order[0][0]):
+                self.assertEqual(self._read_in_turn(*order), ({"42"}, {}))
+
+    def test_a_reused_log_keeps_the_later_failure_the_read_tool_showed(self):
+        # A Bash read cannot be matched to the run whose report it printed.
+        log = "/tmp/session/w42.log"          # never on disk
+        failure = check_failure_report().split("----- BEGIN")[0]
+        for earlier in ("PR-SENTINEL EVENT: ready\nPR: 42\n",
+                        conflict_report()):
+            with self.subTest(earlier=earlier.split("\n")[0]):
+                self.assertEqual(analyze([
+                    *created_pr(42),
+                    *launch_watcher_redirected(42, log, "toolu_w1"),
+                    task_notification("toolu_w1"),
+                    assistant_bash(f"cat {log}", "toolu_r1"),
+                    tool_result(earlier, "toolu_r1"),
+                    *launch_watcher_redirected(42, log, "toolu_w2"),
+                    task_notification("toolu_w2"),
+                    read_file(log, failure, "toolu_r2"),
+                ]), (set(), {"42": "check_failure"}))
+
+    def test_a_bash_slice_does_not_cost_a_read_report_its_notice(self):
+        # The slice repeats the event line without the Head SHA below it.
+        for command, text in (
+                (f"grep EVENT {OUTFILE}", "PR-SENTINEL EVENT: conflict\n"),
+                (f"cat {OUTFILE}", conflict_report())):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self._read_in_turn((None, conflict_report()),
+                                       (command, text)),
+                    (set(), {"42": "conflict"}))
+
     def test_a_reused_log_still_refuses_a_read_that_shows_a_log(self):
         log = "/tmp/session/w42.log"          # never on disk
         entries = [*created_pr(42)]
