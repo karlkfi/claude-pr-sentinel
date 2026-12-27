@@ -225,8 +225,11 @@ def _after_cd(argv, cwd):
         option = args.pop(0)
         if option == '--':
             break
+        if option == '-n' and argv[0] != 'cd':
+            return cwd   # changes the directory stack alone
         physical = 'P' in option or (physical and 'L' not in option)
-    if argv[0] == 'popd' or (argv[0] == 'pushd' and not args):
+    if argv[0] == 'popd' or (
+            argv[0] == 'pushd' and (not args or args[0].startswith('+'))):
         return UNKNOWN_DIR   # the directory stack is shell state we never saw
     return _resolve_dir(cwd, args[0] if args else '~', logical=not physical)
 

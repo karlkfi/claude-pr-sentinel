@@ -338,6 +338,9 @@ class CdShellUnit(unittest.TestCase):
         "if true; then :; fi | { cd /b; }; {create}",
         "cd /b & {create}",
         "true; cd /b && true & {create}",
+        "cd /b &&\ntrue & {create}",
+        "cd /b && case y in x) ;; esac & {create}",
+        "pushd /b; pushd +1; {create}",
         "{ cd /b; } & {create}",
         "if (cd /b); then {create}; fi",
         "if true | cd /b; then {create}; fi",
@@ -359,6 +362,10 @@ class CdShellUnit(unittest.TestCase):
 
     def test_a_popd_names_nowhere(self):
         self.assertIsNone(self.cwd("pushd /b && popd && {create}"))
+
+    def test_a_pushd_or_popd_with_n_moves_nothing(self):
+        self.assertEqual(self.cwd("pushd -n /b && {create}"), "/a")
+        self.assertEqual(self.cwd("pushd /b && popd -n && {create}"), "/b")
 
     def test_a_pushd_drops_the_branch_a_checkout_before_it_named(self):
         self.assertEqual(guard.pr_create_head(
