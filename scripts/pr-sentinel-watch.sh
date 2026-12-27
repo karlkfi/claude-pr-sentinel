@@ -320,12 +320,15 @@ warn() {
 now() { date +%s; }
 
 # Strip ANSI/VT100 control sequences (colour, cursor moves) and carriage
-# returns. Best-effort: covers the CSI `ESC [ … final-byte` family that CI
-# tools emit. Uses a literal ESC so it works on both GNU and BSD sed.
+# returns. Covers the CSI `ESC [ … final-byte` family and the shorter ones, such
+# as the `ESC ( B` that `tput sgr0` prints; no ESC byte survives, though the
+# text of a longer sequence (a window title, a hyperlink) does. Uses a literal
+# ESC so it works on both GNU and BSD sed.
 strip_ansi() {
 	local esc
 	esc=$(printf '\033')
-	LC_ALL=C sed -e "s/${esc}\[[0-9;?]*[A-Za-z]//g" -e 's/\r$//'
+	LC_ALL=C sed -E -e "s/${esc}(\[[0-?]*[ -/]*[@-~]|[ -/]*[0-~]?)//g" \
+		-e 's/\r$//'
 }
 
 # Read the PR scalars we care about as one tab-separated line, using gh's
@@ -1009,8 +1012,11 @@ checks_not_read() {
 # Keeps the TAIL (failures surface at the end) and notes truncation.
 # `PR-SENTINEL` is rewritten so no line of a log can pass for a report's own:
 # a `grep` of the report prints log lines with neither banner beside them.
+# The banners' own words are replaced so a log cannot close its frame. The match
+# is loose about case and separators because the reader is a model; `_` is not a
+# separator, so a test named `..._ci_log_excerpt` keeps its name.
 log_excerpt() {
-	local run_id="$1" raw stripped size
+	local run_id="$1" raw stripped size sep='[^A-Za-z0-9_]+'
 	# Without `--repo`, gh looks the run up in the directory's own repository.
 	raw=$(gh run view "$run_id" \
 		--repo "${PR_HOST}/${QUEUE_OWNER}/${QUEUE_REPO}" \
@@ -1020,7 +1026,8 @@ log_excerpt() {
 		return 0
 	fi
 	stripped=$(printf '%s\n' "$raw" | strip_ansi |
-		LC_ALL=C sed -e 's/PR-SENTINEL/PR SENTINEL/g')
+		LC_ALL=C sed -E -e 's/PR-SENTINEL/PR SENTINEL/g' \
+			-e "s/[Cc][Ii]${sep}[Ll][Oo][Gg]${sep}[Ee][Xx][Cc][Ee][Rr][Pp][Tt]/[banner words from the log]/g")
 	size=$(printf '%s' "$stripped" | wc -c | tr -d ' ')
 	if (( size > LOG_MAX_BYTES )); then
 		echo "(excerpt truncated to last ${LOG_MAX_BYTES} of ${size} bytes)"
