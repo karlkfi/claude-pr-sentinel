@@ -611,9 +611,9 @@ class ClassificationUnit(unittest.TestCase):
                     "git://example.invalid/owner/repo.git", None, ""):
             self.assertFalse(hook._is_local_push_url(url), url)
 
-    def test_unbalanced_quote_retries_line_by_line(self):
-        # A contraction in a heredoc PR body made shlex reject the whole
-        # string, so nothing classified and nothing nudged (#76).
+    def test_a_contraction_in_a_heredoc_body_costs_no_nudge(self):
+        # It made shlex reject the whole string, so nothing classified and
+        # nothing nudged (#76).
         self.assertEqual(hook.detect_action(
             "cat > body.md <<'EOF'\nit's fine\nEOF\n"
             "gh pr create --body-file body.md"), "pr_create")

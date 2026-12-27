@@ -1,6 +1,6 @@
 """The shared bash tokenizer: heredoc bodies, and the two callers' agreement.
 
-`strip_heredoc_bodies` is the half with teeth. Before it, every line of a body
+Dropping the bodies is the half with teeth. Before it, every line of a body
 a command merely *writes* arrived in command position, so writing a fixture or
 a PR body that quoted a command read as having run it — the guard denied a
 `cat >` for the poll command inside its heredoc, and the nudge announced a push
@@ -71,6 +71,44 @@ class HeredocBodies(unittest.TestCase):
         self.assertNotIn(
             ['git', 'push'],
             tokenize.simple_commands("cat <<'EOF'\nEOF is not the end\ngit push\nEOF"))
+
+    def body_of(self, command):
+        """The `--body` value of the one `gh` command in `command`."""
+        argv, = [g for g in tokenize.simple_commands(command) if g[0] == 'gh']
+        return argv[argv.index('--body') + 1]
+
+    def test_a_body_inside_double_quotes_is_kept_as_written(self):
+        """The guard reads `Replaces #5` out of it."""
+        body = 'Replaces #5.\nIt\'s "don\'t" and \\n `x` $(y)\n(gh pr create'
+        for start, end in (("<<'EOF'\n", '\nEOF\n)'), ("<<-'EOF'\n", '\n\tEOF\n)'),
+                           ("<<'EOF'\n", '\nEOF)')):
+            self.assertEqual(
+                self.body_of('gh pr create --title "it\'s" --body "$(cat '
+                             + start + body + end + '" --draft'),
+                '$(cat ' + start + body + end)
+
+    def test_a_command_an_unquoted_body_runs_is_still_seen(self):
+        self.assertEqual(guard.classify_poll(
+            'x="$(cat <<EOF\n"$(gh run watch 5)"\nEOF\n)"'), 'gh_run_watch')
+
+    def test_a_string_bash_rejects_defers_or_retries(self):
+        command = "cat <<'EOF'\nit's\ngit push\nEOF\necho \"\ngh pr create"
+        self.assertEqual(tokenize.simple_commands(command), [])
+        self.assertEqual(tokenize.simple_commands(
+            "x=$(cat <<'EOF'\nit's\nEOF\ngh run watch 5"), [])
+        lenient = tokenize.simple_commands(command, lenient=True)
+        self.assertIn(['gh', 'pr', 'create'], lenient)
+        self.assertNotIn(['git', 'push'], lenient)
+
+    def test_an_ansi_c_quote_does_not_hide_the_heredoc_after_it(self):
+        self.assertNotIn(['git', 'push'], tokenize.simple_commands(
+            "echo $'it\\'s'\ncat <<'EOF'\ngit push\nEOF", lenient=True))
+
+    def test_a_cd_is_scoped_by_the_shell_and_not_by_a_body(self):
+        self.assertFalse(hook._may_scope_a_cd(
+            "cat <<'EOF'\nit's (a) | b\nEOF\ncd x"))
+        self.assertTrue(hook._may_scope_a_cd(
+            "cat <<'EOF'\nit's\nEOF\n(cd x); echo 'done'"))
 
 
 class CallerBehaviour(unittest.TestCase):
@@ -277,6 +315,54 @@ COMMENT_CORPUS = (
     'git push origin feat # gh pr create --fill',
 )
 
+# Heredoc bodies holding quotes, brackets and command text, each before or
+# around a command a classifier must see, and `<<` that opens no heredoc.
+_AFTER = '\ngh run watch 5 && echo \'done\''
+HEREDOC_CORPUS = (
+    "cat > /dev/null <<'EOF'\nthe parser's fault\nEOF" + _AFTER,
+    "cat > /dev/null <<'EOF'\nthe parser's fault\nEOF\n"
+    "gh pr create --body-file b.md --title 'x'",
+    "cat > /dev/null <<'EOF'\nit's\nEOF\ngit push origin 'feat'",
+    # The odd quote would pair with a later one, around the delimiter.
+    "cat <<'EOF'\nit's\nEOF\necho 'a'; git push origin feat; echo b",
+    'cat <<EOF\na "b\nEOF' + _AFTER,
+    "cat <<'EOF'\n(it's `x $(y ${z \\\nEOF" + _AFTER,
+    "cat <<'EOF'\nit's\ngh pr checks 1 --watch\ngit push origin feat\nEOF",
+    "gh pr create --title \"it's\" --body \"$(cat <<'EOF'\n"
+    "say \"don't\"\nEOF\n)\"",
+    "echo \"$(cat <<'EOF'\nsay \"\ngh run watch 5\n\"\nEOF\n)\"",
+    "echo \"$(cat <<'EOF'\nit's \"\nEOF)\"" + _AFTER,
+    "x=$(cat <<'EOF'\nit's )\nEOF\n)" + _AFTER,
+    "x=`cat <<'EOF'\nit's\nEOF\n`" + _AFTER,
+    "x=\"$(case a in a) cat <<'EOF'\nit's \"\nEOF\n;; esac)\"" + _AFTER,
+    "x=\"$(cat <<'EOF')\"\nit's\nEOF" + _AFTER,
+    "cat <<'EOF' - $(cat <<X)\n/dev/null\nX\nit's\nEOF" + _AFTER,
+    "cat <<A <<'B'\nit's\nA\nit's\nB" + _AFTER,
+    "cat <<-'EOF'\n\tit's\n\tEOF" + _AFTER,
+    "cat <<'EOF'\nit's\n\tEOF\n EOF\nEOF \ngh pr create\nEOF" + _AFTER,
+    "cat <<\\EOF\nit's\nEOF" + _AFTER,
+    "cat <<E'O'\"F\"\nit's\nEOF" + _AFTER,
+    "cat << 'A B'\nit's\nA B" + _AFTER,
+    "cat <<''\nit's\n" + _AFTER,
+    "cat <<EOF\nit's \\\nEOF\ngh pr create\nEOF" + _AFTER,
+    "cat <<'EOF'\nit's \\\nEOF" + _AFTER,
+    "cat <<EOF # it's\nit's\nEOF" + _AFTER,
+    "cat <<'EOF' | cat && echo \"a\nb\"\nit's\nEOF" + _AFTER,
+    "p=a}; echo ${p%%b} ${#p}; cat <<'EOF'\nit's\nEOF" + _AFTER,
+    'echo "<<EOF" \'<<EOF\' \\<\\<EOF' + _AFTER,
+    "true # <<EOF it's" + _AFTER,
+    'cat <<<EOF' + _AFTER,
+    'x=${y:-<<EOF}' + _AFTER,
+    'x=`cat <<EOF`' + _AFTER,
+    "echo it\\'s; cat <<'EOF'\nit's\nEOF" + _AFTER,
+    "echo a#b <<'EOF'\nit's\nEOF" + _AFTER,
+    "x=$((cat <<'EOF'\ngh pr create\nEOF\n) ; echo a)" + _AFTER,
+    "x=\"$( (echo) ; cat <<'EOF'\nit's \"\nEOF\n)\"" + _AFTER,
+    "echo \"$(echo \"$(cat <<'EOF'\nit's (\nEOF\n)\")\"" + _AFTER,
+    'x=$((1<<2)); ((x<<2))' + _AFTER,
+    'x=$( (cat <<EOF\nit\'s\nEOF\n) )' + _AFTER,
+)
+
 # Strings bash runs nothing for — a syntax error, or a quoted word it looks up
 # as a command — that still classify. The lexer has dropped the quotes and
 # never sees the syntax, so these nudge: noise, never a missed push.
@@ -344,7 +430,8 @@ class ReservedWordsAgainstBash(unittest.TestCase):
 
     def test_the_classifiers_see_what_bash_runs(self):
         for command in (RESERVED_CORPUS + WRAPPER_CORPUS + FUNCTION_CORPUS
-                        + COMMENT_CORPUS + ('git push origin feat',)):
+                        + COMMENT_CORPUS + HEREDOC_CORPUS
+                        + ('git push origin feat',)):
             self.assert_agrees(command, self.ran(command))
 
     def link_programs(self, gnu):
@@ -483,7 +570,7 @@ class CallersAgree(unittest.TestCase):
         'gh pr create -t "a\nb"',
         'echo "git push origin main" > note.txt',
     ) + (RESERVED_CORPUS + WRAPPER_CORPUS + PROGRAM_CORPUS + FUNCTION_CORPUS
-         + COMMENT_CORPUS)
+         + COMMENT_CORPUS + HEREDOC_CORPUS)
 
     def test_the_two_entry_points_tokenize_alike(self):
         for command in self.CORPUS:

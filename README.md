@@ -45,7 +45,7 @@ It reads **only** GitHub-controlled check metadata and merge state; it never rea
 | `gh pr create --fill` (output has a PR URL) | **nudge** — launch watcher for that whole URL, repo and all (a bare number resolves against the session's directory) |
 | `git push -u origin claude/foo` | **nudge** — launch watcher for this branch's PR |
 | `git push origin HEAD && gh pr create` · a heredoc body, then `gh pr create --body-file` on the next line | **nudge** — PR create wins, whichever separator (`&&`, `;`, `\|`, newline) precedes it |
-| a heredoc PR body holding an apostrophe, then `gh pr create --body-file` | **nudge** — a quote shlex can't balance retries line by line rather than dropping the whole command |
+| a command with a quote shlex can't balance, such as `gh pr create --title "it's` | **nudge** — retried line by line rather than dropping the whole command |
 | a heredoc body that *contains* `git push` or `gh pr create` — a test fixture, a quoted command in a PR body | silent (a heredoc body is text the command writes, not shell it runs) |
 | a push whose PR already has a **live watcher** in this session | **stand down** — don't launch a second; names the `TaskStop` call that would restart the running one instead |
 | a push with no resolvable PR number, while some PR **is** watched | **nudge**, naming the already-watched PRs so a covered branch doesn't get a second watcher |
@@ -95,7 +95,7 @@ Unlike the advisory nudge, a deny is *enforced* — the command never runs.
 | the same `Sibling of #N` written only in a `--body-file` | **deny** — the file is not opened, so the line has to go in `--title` or `--body` |
 | `gh pr create` sharing a *file* with an open PR, but edits 7+ lines apart | allow (a shared file is not a finding — the comparison is line ranges) |
 | `gh pr create` sharing a file with an open PR whose diff could not be fetched (the fetch failed, or three were already fetched) | allow — a shared path alone never denies; it is listed, marked not counted, only in a denial another PR justifies |
-| a command that shlex cannot lex — a heredoc body holding an apostrophe — with a `gh pr create` on a line of its own | allow, with a **report** — the overlap check runs on a line-by-line parse and says what it found, colliding PR or none, but never denies on a parse it could not make whole |
+| a command that shlex cannot lex — an unbalanced quote — with a `gh pr create` on a line of its own | allow, with a **report** — the overlap check runs on a line-by-line parse and says what it found, colliding PR or none, but never denies on a parse it could not make whole |
 | the same create submitted with `run_in_background`, or as a `Monitor` script | **deny** — backgrounding still opens the PR, so it is not the fix here |
 | `gh pr create --help` · `gh pr list` · `gh pr view` · `gh pr edit` | allow (opens no PR) |
 | any create, with `PR_SENTINEL_OVERLAP_ENABLED=false` | allow (check off — and no GitHub query is made) |
@@ -179,7 +179,8 @@ No `gh`, no credentials, a base ref that won't resolve, a rate-limited token, a 
 A PR whose diff was not fetched — the fetch failed, or the three-diff cap was reached — rests on a shared path alone unless a trial merge decides it, and a shared path alone never denies: such an entry is listed in a denial another PR already justifies, marked as not counted, and is otherwise silent.
 The denial says which each entry rests on rather than passing a guess off as a finding.
 
-A command the shell lexer cannot balance — an apostrophe in a heredoc PR body is enough — is never denied, because a denial on a parse that could not be made is the wrong direction.
+A command the shell lexer cannot balance is never denied, because a denial on a parse that could not be made is the wrong direction.
+An apostrophe in a heredoc body does not count as one: the body is set aside before the quotes are read, so a create after it is checked like any other.
 It is not silent either: where a line-by-line parse still finds a `gh pr create`, the check runs and the hook **reports** what it found, without a decision.
 A silent defer there read as a denial the session's `PR_SENTINEL_OVERRIDE` had stopped, and sessions spent one on a denial that could not have fired.
 

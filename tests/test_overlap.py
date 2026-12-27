@@ -1704,10 +1704,9 @@ class GuardDeny(unittest.TestCase):
             "than timing out, so this silence is not the one under test"
             % (elapsed, probe_cap()))
 
-    # A heredoc body holding an apostrophe: the whole string will not lex, so
-    # the strict parse the deny rests on sees no create at all.
-    UNLEXABLE = ("cat > body.md <<EOF\nit's the fix\nEOF\n"
-                 "gh pr create --title t --body-file body.md")
+    # An apostrophe nothing closes: the whole string will not lex, so the
+    # strict parse the deny rests on sees no create at all.
+    UNLEXABLE = "echo it's\ngh pr create --title t --body-file body.md"
 
     def report(self, out):
         self.assertNotEqual(out, "", GUARD_SILENT)
@@ -1715,6 +1714,14 @@ class GuardDeny(unittest.TestCase):
         self.assertEqual(hso["hookEventName"], "PreToolUse")
         self.assertNotIn("permissionDecision", hso, "a report must not decide")
         return hso["additionalContext"]
+
+    def test_an_apostrophe_in_a_heredoc_body_is_no_shelter(self):
+        for command in (
+                "cat > body.md <<EOF\nit's the fix\nEOF\n"
+                "gh pr create --title 't' --body-file body.md",
+                "gh pr create --title t --body \"$(cat <<'EOF'\n"
+                "say \"don't\"\nEOF\n)\""):
+            self.assertIn("#7", self.deny_reason(self.s.guard(command)))
 
     def test_an_unlexable_create_is_reported_not_denied(self):
         """Strict sees no create and lenient does — that gap is the case. The
@@ -1740,7 +1747,7 @@ class GuardDeny(unittest.TestCase):
 
     def test_an_unlexable_non_create_stays_silent(self):
         self.assertEqual(self.s.guard(
-            "cat > body.md <<EOF\nit's the fix\nEOF\ngh pr view 7"), "")
+            "echo it's\ngh pr view 7"), "")
 
     def test_an_unlexable_create_honours_the_env_override(self):
         self.assertEqual(self.s.guard(
@@ -2066,7 +2073,7 @@ class SiblingPrs(unittest.TestCase):
     def test_the_unlexable_report_points_at_the_title(self):
         """The Q62 report recommends --body-file, which no escape reads, so it
         must say where the line goes instead."""
-        text = self.reported("cat > body.md <<EOF\nit's part 3\nEOF\n"
+        text = self.reported("echo it's\n"
                              "gh pr create --title t --body-file body.md")
         self.assertIn("put the line in --title", text)
 
