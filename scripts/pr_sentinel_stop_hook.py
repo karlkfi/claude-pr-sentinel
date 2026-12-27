@@ -58,15 +58,17 @@ process table, writes nothing, and never touches the PR body or comment stream
     watcher's OWN output file DIRECTLY (path from the task-notification), so the
     signal does not depend on how — or whether — the session surfaced the output:
     a Bash `cat`/`tail` of it counts, not only the Read tool (issue #14). A
-    concluded marker is trusted only in text with no CI-log excerpt banner:
-    only a `check_failure` report embeds a log, so a marker beside a banner
-    could be a forged log line. The file is a temp
+    concluded marker is trusted only as a whole line, in text with no CI-log
+    excerpt banner: only a `check_failure` report embeds a log, so a marker
+    beside a banner could be a forged log line. The file is a temp
     file the plugin cannot keep — it is reaped while long sessions are still
     running — so when it is gone the report is recovered from the transcript:
     the Read tool's result for that path, or the result of the `cat`/`tail`
     that read it, keyed on the command naming a path the hook already knows is
     that launch's output file. A `tail` too short to reach the event line still
-    prints the report's last line, which repeats the event.
+    prints the report's last line, which repeats the event. When the same call
+    ran something after the read, a marker counts only where the report itself
+    must have put it (`_read_concludes`).
     Without that second route a session resumed
     after a gap re-blocks over a PR its watcher concluded days earlier.
     A launch that redirected the watcher's own output —
@@ -158,16 +160,20 @@ pr_number = watchers.pr_number
 # and neither is a thing the session can fix by pushing. `ready_draft` counts as
 # `ready` does: green, with the one remaining step (`gh pr ready`) the session's
 # own, so a watcher relaunched over it would re-report it forever.
-# The trailing guard is load-bearing: under `PR_SENTINEL_WATCH_UNTIL=closed` the
-# watcher emits non-terminal `ready_watching`/`blocked_watching` NOTICES and
-# keeps polling, and those must NOT read as a handoff — the PR is still open,
-# still owned, and the watcher may yet exit needing a relaunch. Rejecting any
-# word-or-dash continuation keeps a future `ready_*`/`closed_*` event from
-# silently inheriting "concluded" too.
 CONCLUDED_EVENTS = frozenset(
     ('ready', 'ready_draft', 'closed', 'blocked', 'unchecked'))
-CONCLUDED_EVENT_RE = re.compile(
-    r'PR-SENTINEL EVENT:\s*(?:%s)(?![\w-])' % '|'.join(sorted(CONCLUDED_EVENTS)))
+
+# The events the watcher reports and then keeps polling past. Any other event
+# ends its run, so a report holds at most one that is not in here. The PR is
+# still open after a `*_watching` notice, so none of these is a handoff.
+NOTICE_EVENTS = frozenset(
+    ('base_failure', 'repeat_failure', 'repeat_report', 'ready_watching',
+     'ready_draft_watching', 'blocked_watching', 'unchecked_watching'))
+
+# An event line, whole. A CI log line and the report's own `Failed checks:`
+# line can both carry the words further in, where a job's name put them. The
+# number is the one the Read tool or `grep -n` puts ahead of a line.
+_EVENT_LINE = r'^(?:[ \t]*\d+[\t:])?PR-SENTINEL EVENT: (%s)$'
 
 # The banner the watcher prints before every embedded CI-log excerpt. Everything
 # from the FIRST such banner onward is semi-untrusted log text (a compromised
@@ -184,8 +190,11 @@ LOG_EXCERPT_END = '----- END CI LOG EXCERPT'
 EVENT_MARKER = 'PR-SENTINEL EVENT:'
 
 # The last line of a report, repeating its event for a session that read only a
-# `tail`. Trusted only through `_tail_concludes`.
+# `tail`. Trusted only through `_read_concludes`.
 END_MARKER_RE = re.compile(r'^PR-SENTINEL END: ([\w-]+)$', re.MULTILINE)
+
+# Either marker, as a command prints it.
+_MARKER_RE = re.compile(r'^PR-SENTINEL (EVENT|END): ([\w-]+)$', re.MULTILINE)
 
 # What the harness leaves where it cut a long tool result, which may have
 # dropped the report's real last line.
@@ -208,14 +217,15 @@ _CUT_RESULT_RE = re.compile(
 # that notice stands for. So are the concluded events, which already suppress
 # the block outright.
 DAMPENABLE_EVENT_RE = re.compile(
-    r'PR-SENTINEL EVENT:\s*(check_failure|conflict|behind|dequeued|base_fixed)(?![\w-])')
+    _EVENT_LINE % 'check_failure|conflict|behind|dequeued|base_fixed',
+    re.MULTILINE)
 
 # Any watcher event marker, terminal or notice. Used only to tell which event
 # ENDED a report, for the one non-dampenable terminal that still gets dampened:
 # a `timeout` after a `base_failure` or repeat notice. That watch spent its
 # whole budget on a state the session has nothing to push for, so a relaunch at
 # the same head waits out another identical hour.
-ANY_EVENT_RE = re.compile(r'PR-SENTINEL EVENT:\s*([\w-]+)')
+ANY_EVENT_RE = re.compile(_EVENT_LINE % r'[\w-]+', re.MULTILINE)
 
 # The events whose single report dampens while the session has not pushed since
 # it: each one's next action is a heal or a human, not a diagnosis, so a second
@@ -521,47 +531,85 @@ def _report_header_region(text):
     return text.split(LOG_EXCERPT_BANNER, 1)[0]
 
 
+def _shows_log(text):
+    """True if either CI-log banner is in `text`. Only a `check_failure` report
+    embeds a log. A `tail` can start inside one, where a forged marker has no
+    BEGIN banner above it but still has the END banner below."""
+    return LOG_EXCERPT_BANNER in text or LOG_EXCERPT_END in text
+
+
 def _reports_concluded(text):
     """True if this report text says its PR is finished.
 
-    Only a `check_failure` report embeds a CI log, so either banner rules the
-    text out. The END banner is the one that matters for a partial read: a
-    `tail` can start inside the log, where a forged marker has no BEGIN banner
-    above it."""
-    return (LOG_EXCERPT_BANNER not in text and LOG_EXCERPT_END not in text
-            and bool(CONCLUDED_EVENT_RE.search(text)))
+    Every event that ends a run has to agree, so a forged `ready` from the log
+    cannot overrule the `check_failure` a `grep` printed above it."""
+    ended = set(ANY_EVENT_RE.findall(text)) - NOTICE_EVENTS
+    return bool(ended) and ended <= CONCLUDED_EVENTS and not _shows_log(text)
 
 
-def _prints_end_of(command, path):
-    """True if `command` opens by printing `path` through to its last line: a
-    `tail` of it alone, or a `cat` of it alone piped to `tail`.
+_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|<>()]+)"""
+_OPTIONS = r'(?:\s+(?:-[-\w=+]+|\+?\d+))*'
+_STDERR = r'(?:\s+2>(?:&1|\s*/dev/null))?'
 
-    Only a `cd` may come first. Anything else could open a group, a loop or a
-    substitution whose output is filtered further on, and a filter can drop
-    the real last line while keeping a forged one."""
-    word = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|<>()]+)"""
+
+def _report_read(command, path):
+    """The read of `path` that opens `command`, or None.
+
+    Only a `cd` may come first, and the read may name no other file: anything
+    else could print a log ahead of the report, or open a group, a loop or a
+    substitution whose output is filtered further on. The groups:
+
+      * tail1, tail2 — the options of the `tail` that prints to the last line
+      * picks — set when a `grep` or `sed` chose the lines
+      * rest — the commands after the read, blank when it ran alone"""
     file = r"""(?:%s|"%s"|'%s')""" % ((re.escape(path),) * 3)
-    err = r'(?:\s+2>(?:&1|\s*/dev/null))?'
-    opts = r'(?:\s+(?:-[-\w=+]+|\+?\d+))*'
+    slices = rf'(?:head|tail){_OPTIONS}{_STDERR}'
+    picks = rf'(?:grep|sed){_OPTIONS}\s+{_WORD}'
     return re.match(
-        rf'\s*(?:cd\s+{word}\s*(?:&&|;|\n)\s*)*'
-        rf'(?:tail{opts}\s+{file}{err}|cat\s+{file}{err}\s*\|\s*tail{opts})'
-        rf'\s*(?:$|;|&&|\|\||\n)', command) is not None
+        rf'\s*(?:cd\s+{_WORD}\s*(?:&&|;|\n)\s*)*'
+        rf'(?:tail(?P<tail1>{_OPTIONS})\s+{file}{_STDERR}'
+        rf'|cat\s+{file}{_STDERR}\s*\|\s*tail(?P<tail2>{_OPTIONS}){_STDERR}'
+        rf'|(?:cat|head|tail){_OPTIONS}\s+{file}{_STDERR}(?:\s*\|\s*{slices})*'
+        rf'|(?P<picks>(?:(?:cat|head|tail){_OPTIONS}|{picks})\s+{file}{_STDERR}'
+        rf'(?:\s*\|\s*(?:{slices}|{picks}{_STDERR}))*))'
+        r'\s*(?:$|;|&&|\|\||\n)(?P<rest>.*)', command, re.DOTALL)
 
 
-def _tail_concludes(command, path, text):
-    """True if `text`, the result of `command`, ends a report on a finished PR.
+def _tail_lines(options):
+    """How many lines a `tail` with these options prints, or None if that is
+    not one plain count."""
+    if not options.strip():
+        return 10
+    m = re.fullmatch(r'\s+(?:-n\s*|--lines=|-)(\d+)', options)
+    return int(m.group(1)) if m else None
 
-    A CI log can carry a forged end marker, and a read reaching the end of
-    that report always prints the END banner after it, which rules it out.
-    Every marker present has to agree, so other output in the same result
-    cannot overrule the real one. A result the harness cut proves neither."""
-    if (LOG_EXCERPT_BANNER in text or LOG_EXCERPT_END in text
-            or _CUT_RESULT_RE.search(text)):
+
+def _read_concludes(command, path, text):
+    """True if `text`, the result of `command`, shows the report at `path`
+    ending on a finished PR.
+
+    When other commands ran after the read, one of them may have printed a log,
+    so a marker counts only where the report itself must have put it: the event
+    on the first line, or the end marker on the last line `tail` was asked for.
+    Discarding stderr hides that the file was gone and shifts the second
+    command's output up to those places."""
+    read = _report_read(command, path)
+    if read is None or _shows_log(text):
         return False
-    events = set(END_MARKER_RE.findall(text))
-    return (bool(events) and events <= CONCLUDED_EVENTS
-            and _prints_end_of(command, path))
+    tail = read['tail1'] if read['tail1'] is not None else read['tail2']
+    whole = tail is not None and not _CUT_RESULT_RE.search(text)
+    if not read['rest'].strip():
+        ends = set(END_MARKER_RE.findall(text))
+        return (_reports_concluded(text)
+                or whole and bool(ends) and ends <= CONCLUDED_EVENTS)
+    marker = _MARKER_RE.search(text)
+    if (marker is None or marker[2] not in CONCLUDED_EVENTS
+            or '/dev/null' in command[:read.start('rest')]):
+        return False
+    line = text.count('\n', 0, marker.start()) + 1
+    if marker[1] == 'EVENT':
+        return line == 1 and not read['picks']
+    return whole and line == _tail_lines(tail)
 
 
 def _report_signature(text):
@@ -727,8 +775,8 @@ def _outfile_text(path, fallback_by_path, not_before=None):
 
 def _transcript_report_texts(path, wanted):
     """Report text recovered from the TRANSCRIPT for watcher output files that
-    are no longer on disk, as `{path: text}`, and the set of those paths whose
-    end was read and says the PR is finished (`_tail_concludes`).
+    are no longer on disk, as `{path: text}`, and the set of those paths a
+    read of which says the PR is finished (`_read_concludes`).
 
     The task output file is a temp file the plugin neither owns nor can keep: it
     can be reaped while the session that launched the watcher is still going, and
@@ -745,6 +793,8 @@ def _transcript_report_texts(path, wanted):
     harness's own task-notification, or the launch's command string. A
     report-shaped blob from any other command resolves nothing, and the
     header-region rule still decides what the recovered text is allowed to say.
+    The text itself is returned only for a read that ran alone, since anything
+    else in the call prints into the same result.
     A command naming two known output files is skipped rather than guessed at:
     `cat a b` yields one blob whose header belongs to the first, so attributing
     it to the second would conclude a PR on another PR's report."""
@@ -784,13 +834,16 @@ def _transcript_report_texts(path, wanted):
                             command_by_toolid[b.get('id')] = cmd
                     elif b.get('type') == 'tool_result':
                         fp = path_by_toolid.get(b.get('tool_use_id'))
-                        if fp:
+                        if not fp:
+                            continue
+                        cmd = command_by_toolid[b.get('tool_use_id')]
+                        read = _report_read(cmd, fp)
+                        if read and not read['rest'].strip():
                             texts[fp] = texts.get(fp, '') + '\n' \
-                                + _entry_text(obj, content)
-                            if _tail_concludes(
-                                    command_by_toolid[b.get('tool_use_id')], fp,
-                                    '\n'.join(_block_texts([b]))):
-                                concluded.add(fp)
+                                + _entry_text(obj, [b])
+                        if _read_concludes(cmd, fp,
+                                           '\n'.join(_block_texts([b]))):
+                            concluded.add(fp)
     except OSError:
         return {}, set()
     return texts, concluded
@@ -988,11 +1041,16 @@ def _analyze(path):
     # Fallback text for a report file: any Read-tool read of it. Used only if
     # the file itself is gone; the direct read below is authoritative.
     known_paths = {c[0] for cs in report_files.values() for c in cs}
+    # Each read is judged on its own as well: a log reused across relaunches
+    # joins two runs' reports, and their events need not agree.
     read_text_by_path = {}
+    ended = set()
     for fp, text in reads:
         if fp in known_paths:
             read_text_by_path[fp] = \
                 read_text_by_path.get(fp, '') + '\n' + text
+            if _reports_concluded(text) and not os.path.exists(fp):
+                ended.add(fp)
 
     # A report file that is GONE and was never surfaced with the Read tool: the
     # text can still be in the transcript, as the result of the `cat`/`tail`
@@ -1000,7 +1058,8 @@ def _analyze(path):
     # paths that have nothing left to read.
     missing = {p for p in known_paths
                if p not in read_text_by_path and not os.path.exists(p)}
-    recovered, ended = _transcript_report_texts(path, missing)
+    recovered, recovered_ends = _transcript_report_texts(path, missing)
+    ended |= recovered_ends
     for fp, text in recovered.items():
         read_text_by_path[fp] = read_text_by_path.get(fp, '') + '\n' + text
 

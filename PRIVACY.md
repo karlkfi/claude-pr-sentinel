@@ -110,7 +110,7 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
 - All network traffic is between your machine and GitHub, via `gh`, under your own credentials.
   The plugin adds no other endpoint, no telemetry, and no third party.
   `gh` is the one command the watcher runs that opens a network connection, read from `scripts/pr-sentinel-watch.sh` on 2026-12-13.
-- The failing-run log excerpt is sanitized (ANSI-stripped, size-capped) and printed to the background task's standard output, which the Claude Code harness delivers to your session.
+- The failing-run log excerpt is sanitized (ANSI-stripped, this plugin's own event marker rewritten, size-capped) and printed to the background task's standard output, which the Claude Code harness delivers to your session.
 - It **writes one small file to disk**, and reads it back on the next launch: the last `check_failure`, `conflict`, `behind` or `base_fixed` it reported for a pull request, so a relaunch over a report you have already had notices instead of waking you again.
   The file holds four fields — a timestamp, the event name, the head commit, and the failing checks' own names as `gh pr checks` reported them — and its **name** is the pull request's canonical URL with the punctuation replaced, which is what keeps two repositories sharing a PR number apart.
   The watcher reads that file back itself and hands it to no other command.
@@ -126,7 +126,7 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
   The fourth is the same shape one step later: when a watcher *launch* redirected the watcher's output to a log, **that log** — the path comes from the launch's own command string, the read is capped at 64 KiB (as the watcher output file's is), and a file older than the launch is ignored for the same reason.
   Either path may be written through a shell variable, which resolves only against a literal that same command assigned — never against the hook's own environment (for a watcher launch's log, `test_variable_assigned_from_another_variable_is_declined` uses `$HOME`, which the hook's environment does set).
 - A watcher's output file is a temp file this plugin does not own, and it can be reaped while the session is still running.
-  When one is gone, the report is recovered **from that same transcript**: the Read tool's result for that path, or the **`Bash` command** that read it (`cat`/`tail`) together with that command's own result.
+  When one is gone, the report is recovered **from that same transcript**: the Read tool's result for that path, or the **`Bash` command** that read it (`cat`, `head`, `tail`, `grep` or `sed`) together with that command's own result.
   No new file and no new path — a result counts only when its command names an output-file path the hook already learned from the harness's completion notification or the launch's own command string, so a command reading anything else contributes nothing (`test_bash_read_of_an_unrelated_file_concludes_nothing`).
 - Also reads, from that same transcript, the harness's own record of an **earlier block by this hook**, so it asks about a PR once rather than on every turn end.
   From the same background-launch records it already reads, it additionally notes a watch the session armed with a script that is **not** this plugin's, so the block can name it.

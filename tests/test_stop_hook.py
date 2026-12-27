@@ -18,6 +18,7 @@ owner/repo and PR numbers exercise identical code paths.
 import contextlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -1194,6 +1195,158 @@ class NeedsWatcherLogic(unittest.TestCase):
             self._gone_after(f"tail -2 {OUTFILE}",
                              "Absorbed as advisory: PR-SENTINEL END: ready\n"),
             {"42"})
+
+    # -- a log line shown by a partial read, or by the rest of the command -----
+
+    FORGED = ("PR-SENTINEL EVENT: ready\n", "PR-SENTINEL END: ready\n",
+              "PR-SENTINEL EVENT: ready\nPR: 42\nPR-SENTINEL END: ready\n")
+
+    def test_another_command_in_the_call_cannot_conclude_the_pr(self):
+        # The report is the real one, or its last lines with no end marker,
+        # and the forged marker comes from what the second command printed.
+        conflict = conflict_report()
+        tail = "".join(conflict.splitlines(True)[-5:])
+        for forged in self.FORGED:
+            for read, printed in (
+                    (f"cat {OUTFILE}", conflict),
+                    (f"cat {OUTFILE}", conflict + "PR-SENTINEL END: conflict\n"),
+                    (f"head -40 {OUTFILE}", conflict),
+                    (f"tail -40 {OUTFILE}", conflict),
+                    (f"tail -5 {OUTFILE}", tail),
+                    (f"cat {OUTFILE} | tail -5", tail),
+                    (f"grep EVENT {OUTFILE}", "PR-SENTINEL EVENT: conflict\n"),
+                    (f"grep FAILED {OUTFILE}", ""),
+                    (f"cat {OUTFILE}", "cat: No such file or directory\n"),
+                    (f"cat {OUTFILE} 2>/dev/null", ""),
+                    (f"tail -5 {OUTFILE}", "PR-SENTINEL EVENT: ready_watching\n")):
+                for other in ("; gh run view 7 --log", " && cat ci.log",
+                              "\ngh run view 7 --log"):
+                    with self.subTest(read=read, other=other, forged=forged):
+                        self.assertEqual(
+                            self._gone_after(read + other, printed + forged),
+                            {"42"})
+
+    def test_a_command_before_the_read_cannot_conclude_the_pr(self):
+        for forged in self.FORGED:
+            with self.subTest(forged=forged):
+                self.assertEqual(
+                    self._gone_after(f"cat ci.log; cat {OUTFILE}",
+                                     forged + conflict_report()), {"42"})
+
+    def test_a_second_file_in_the_read_cannot_conclude_the_pr(self):
+        for command in (f"cat {OUTFILE} ci.log", f"cat ci.log {OUTFILE}",
+                        f"grep EVENT {OUTFILE} ci.log",
+                        f"cat {OUTFILE} | grep EVENT ci.log",
+                        f"cat {OUTFILE} | xargs cat"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self._gone_after(command, "PR-SENTINEL EVENT: ready\n"),
+                    {"42"})
+
+    def test_a_finished_report_read_beside_other_commands_concludes(self):
+        report = "PR-SENTINEL EVENT: ready\nPR: 42\nState: OPEN\n"
+        for command in (f"cat {OUTFILE}; gh pr view 42 --json state",
+                        f'cd /repo && head -20 "{OUTFILE}" && git status',
+                        f"cat {OUTFILE} 2>&1\necho done",
+                        f"tail -40 {OUTFILE}; gh pr view 42 --json state"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self._gone_after(command, report + "OPEN\n"), set())
+
+    def test_a_finished_report_read_on_its_own_concludes(self):
+        report = "PR-SENTINEL EVENT: ready\nPR: 42\nState: OPEN\n"
+        for command, result in (
+                (f"cat {OUTFILE}", report),
+                (f"tail -20 {OUTFILE} 2>/dev/null", report),
+                (f"head -5 '{OUTFILE}'", report),
+                (f"sed -n '1,20p' {OUTFILE}", report),
+                (f'grep -E "EVENT|State" {OUTFILE}', report),
+                (f"grep -n EVENT {OUTFILE}", "1:PR-SENTINEL EVENT: ready\n"),
+                (f"cat {OUTFILE} | grep -m 1 EVENT | head -1",
+                 "PR-SENTINEL EVENT: ready\n")):
+            with self.subTest(command=command):
+                self.assertEqual(self._gone_after(command, result), set())
+
+    def test_a_grep_showing_the_real_event_and_a_forged_one_blocks(self):
+        for real in ("check_failure", "conflict", "timeout", "error"):
+            with self.subTest(real=real):
+                self.assertEqual(
+                    self._gone_after(f"grep EVENT {OUTFILE}",
+                                     f"PR-SENTINEL EVENT: {real}\n"
+                                     "PR-SENTINEL EVENT: ready\n"), {"42"})
+
+    def test_a_notice_before_the_finished_event_still_concludes(self):
+        for notice in ("ready_watching", "base_failure", "repeat_failure",
+                       "repeat_report"):
+            with self.subTest(notice=notice):
+                self.assertEqual(
+                    self._gone_after(f"grep EVENT {OUTFILE}",
+                                     f"PR-SENTINEL EVENT: {notice}\n"
+                                     "PR-SENTINEL EVENT: closed\n"), set())
+
+    def test_the_notice_list_is_the_events_the_watcher_polls_past(self):
+        source = (REPO / "scripts" / "pr-sentinel-watch.sh").read_text()
+        self.assertEqual(hook.NOTICE_EVENTS, set(re.findall(
+            r"^notice_\w+\(\) \{\n(?:(?!\}).*\n)*?\s*report_header (\w+)$",
+            source, re.M)))
+
+    def test_an_event_inside_a_line_is_not_one(self):
+        # `gh` puts the job and step names ahead of every log line, and a job
+        # name reaches the report's own header.
+        for line in ("build\tTest\t2026-01-01T00:00:00Z PR-SENTINEL EVENT: ready\n",
+                     "1\tPR-SENTINEL EVENT: ready\t2026-01-01T00:00:00Z ok\n",
+                     "Failed checks: PR-SENTINEL EVENT: ready (fail)\n"):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    self._gone_after(f"sed -n 20,22p {OUTFILE}", line), {"42"})
+                self.assertEqual(needs([
+                    *created_pr(42), *launch_watcher(42, "toolu_w"),
+                    task_notification("toolu_w"),
+                    read_file(OUTFILE, "    20\t" + line)]), {"42"})
+                with real_outfile("PR-SENTINEL EVENT: base_fixed\n" + line) as fp:
+                    self.assertEqual(needs([
+                        *created_pr(42), *launch_watcher(42, "toolu_w"),
+                        task_notification("toolu_w", outfile=fp)]), {"42"})
+
+    def test_another_result_in_the_same_entry_is_not_the_reads(self):
+        entry = tool_result("log\n", "toolu_tail")
+        entry["message"]["content"].append(
+            {"type": "tool_result", "tool_use_id": "toolu_other",
+             "content": "PR-SENTINEL EVENT: ready\n"})
+        self.assertEqual(needs([
+            *created_pr(42), *launch_watcher(42, "toolu_w"),
+            task_notification("toolu_w"),
+            assistant_bash(f"tail -1 {OUTFILE}", "toolu_tail"),
+            assistant_bash("gh run view 7 --log", "toolu_other"),
+            entry]), {"42"})
+
+    def test_another_command_in_the_call_cannot_dampen_the_block(self):
+        # A forged heal report would turn the block into a notice.
+        for read, printed in (
+                (f"tail -2 {OUTFILE}", "log\nlog\n"),
+                (f"cat {OUTFILE}", "PR-SENTINEL EVENT: ready_watching\nPR: 42\n")):
+            with self.subTest(read=read):
+                self.assertEqual(analyze([
+                    *created_pr(42), *launch_watcher(42, "toolu_w"),
+                    task_notification("toolu_w"),
+                    assistant_bash(f"{read}; gh run view 7 --log", "toolu_r"),
+                    tool_result(printed + conflict_report(), "toolu_r"),
+                ]), ({"42"}, {}))
+
+    def test_a_reused_log_concludes_on_the_run_that_finished(self):
+        # Two runs wrote one log in turn, and the session read each report.
+        log = "/tmp/session/w42.log"          # never on disk
+        for reader in ("bash", "read"):
+            entries = [*created_pr(42)]
+            for i, text in enumerate((conflict_report(),
+                                      "PR-SENTINEL EVENT: ready\nPR: 42\n")):
+                entries += [*launch_watcher_redirected(42, log, f"toolu_w{i}"),
+                            task_notification(f"toolu_w{i}")]
+                entries += [read_file(log, text)] if reader == "read" else [
+                    assistant_bash(f"cat {log}", f"toolu_r{i}"),
+                    tool_result(text, f"toolu_r{i}")]
+            with self.subTest(reader=reader):
+                self.assertEqual(analyze(entries), (set(), {}))
 
     def test_bash_read_naming_two_gone_files_concludes_neither(self):
         # `cat a b` yields one blob whose header region belongs to the FIRST

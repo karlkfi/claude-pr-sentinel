@@ -1007,6 +1007,8 @@ checks_not_read() {
 
 # Print the sanitized, size-capped CI log excerpt for a failed run id.
 # Keeps the TAIL (failures surface at the end) and notes truncation.
+# `PR-SENTINEL` is rewritten so no line of a log can pass for a report's own:
+# a `grep` of the report prints log lines with neither banner beside them.
 log_excerpt() {
 	local run_id="$1" raw stripped size
 	# Without `--repo`, gh looks the run up in the directory's own repository.
@@ -1017,7 +1019,8 @@ log_excerpt() {
 		echo "(no failed-step log available for run ${run_id})"
 		return 0
 	fi
-	stripped=$(printf '%s\n' "$raw" | strip_ansi)
+	stripped=$(printf '%s\n' "$raw" | strip_ansi |
+		LC_ALL=C sed -e 's/PR-SENTINEL/PR SENTINEL/g')
 	size=$(printf '%s' "$stripped" | wc -c | tr -d ' ')
 	if (( size > LOG_MAX_BYTES )); then
 		echo "(excerpt truncated to last ${LOG_MAX_BYTES} of ${size} bytes)"
