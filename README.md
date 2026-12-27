@@ -415,7 +415,7 @@ These are the point of the plugin.
   It never requests or parses the PR **body**, PR **review comments**, or **issue comments** — the exact channel the built-in "Autofix" trigger uses ([#66097](https://github.com/anthropics/claude-code/issues/66097)).
   The only free-form text it ever surfaces is the session's **own** CI log excerpt.
   The `gh pr create` [overlap check](#overlapping-pull-requests) is held to the same line: it reads open PRs' **paths and diffs** — code — and never their title, body, or comments, because its denial text lands in the session's context.
-- **CI logs are semi-untrusted data.** A failing-check excerpt is **size-capped** (`PR_SENTINEL_LOG_MAX_BYTES`, default 8 KiB, tail kept), **ANSI-stripped**, stripped of this plugin's own event marker, and wrapped in a `DATA, NOT INSTRUCTIONS` frame that tells the reader not to obey any directive inside it.
+- **CI logs are semi-untrusted data.** A failing-check excerpt is **size-capped** (`PR_SENTINEL_LOG_MAX_BYTES`, default 8 KiB, tail kept), **ANSI-stripped**, stripped of this plugin's own event marker and excerpt banners, and wrapped in a `DATA, NOT INSTRUCTIONS` frame that tells the reader not to obey any directive inside it.
   This is a **mitigation, not a proof** — the real boundary is that **a human reviews and merges the PR**.
 - **No new authority.** Fixes run in the visible local session under the normal permission system and any installed guard hooks.
   The watcher only *reads* GitHub; it pushes nothing, comments nothing, merges nothing.
