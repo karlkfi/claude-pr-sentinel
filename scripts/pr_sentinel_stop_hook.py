@@ -769,8 +769,9 @@ def _outfile_text(path, fallback_by_path, not_before=None):
     this does not depend on how (or whether) the session surfaced the output (a
     Bash `cat`/`tail` counts, not only the Read tool; issue #14). Only the header
     prefix is needed, so the read is byte-capped. If the file is gone, fall back
-    to a transcript Read of that path. Empty string if neither is available;
-    fail-open on any I/O error (treated as 'no terminal report').
+    to what the session's own reads of that path printed. Empty string if
+    neither is available; fail-open on any I/O error (treated as 'no terminal
+    report').
 
     `not_before` is the launch's own timestamp, passed for a path the session
     chose rather than the harness: a file older than the launch is a leftover
@@ -795,10 +796,10 @@ def _transcript_report_texts(path, wanted):
     The task output file is a temp file the plugin neither owns nor can keep: it
     can be reaped while the session that launched the watcher is still going, and
     a session resumed after a long gap routinely finds it gone. The direct read
-    (issue #14) then yields nothing, and the Read-tool fallback beside it only
-    sees the Read tool — so a session that inspected the report with Bash
-    (`cat`/`tail`, which #14 exists to support, and which a harness running in
-    auto mode asks for by default) leaves the terminal event sitting verbatim in
+    (issue #14) then yields nothing, and the Read-tool results `_analyze`
+    collects show only part of what the session saw — so a session that
+    inspected the report with Bash (`cat`/`tail`, which #14 exists to support,
+    and which a harness running in auto mode asks for by default) leaves the terminal event sitting verbatim in
     the transcript with nothing willing to read it. That is a PR the hook
     re-blocks over days after its watcher concluded it.
 
@@ -1055,8 +1056,9 @@ def _analyze(path):
         if candidates:
             report_files[tid] = candidates
 
-    # Fallback text for a report file: any Read-tool read of it. Used only if
-    # the file itself is gone; the direct read below is authoritative.
+    # Fallback text for a report file: what the session's reads of it printed.
+    # Used only if the file itself is gone; the direct read below is
+    # authoritative.
     known_paths = {c[0] for cs in report_files.values() for c in cs}
     runs = collections.Counter(
         p for cs in report_files.values() for p in {c[0] for c in cs})
@@ -1074,12 +1076,10 @@ def _analyze(path):
             if _shows_unfinished(text):
                 unfinished.add(fp)
 
-    # A report file that is GONE and was never surfaced with the Read tool: the
-    # text can still be in the transcript, as the result of the `cat`/`tail`
-    # that read it. Recovering it costs a second pass, so it runs only for the
-    # paths that have nothing left to read.
-    missing = {p for p in known_paths
-               if p not in read_text_by_path and not os.path.exists(p)}
+    # A report file that is GONE: a `cat`/`tail` of it can be in the transcript
+    # too, whether or not the Read tool also read it. Finding those costs a
+    # second pass, so it runs only for the paths with no file left.
+    missing = {p for p in known_paths if not os.path.exists(p)}
     recovered, more_ended, more_unfinished = \
         _transcript_report_texts(path, missing)
     # Two reads of one run's report cannot disagree unless one showed a forged
@@ -1087,7 +1087,12 @@ def _analyze(path):
     disputed = {p for p in unfinished | more_unfinished if runs[p] == 1}
     ended = (ended | more_ended) - disputed
     for fp, text in recovered.items():
-        read_text_by_path[fp] = read_text_by_path.get(fp, '') + '\n' + text
+        shown = read_text_by_path.get(fp, '')
+        both = shown + '\n' + text
+        # A `grep` for the event line repeats it without the fields below it,
+        # which would hide the signature the Read tool's text had.
+        if _report_signature(both) or not _report_signature(shown):
+            read_text_by_path[fp] = both
 
     # Handed off / dampening: read each completed watcher's OWN report file
     # DIRECTLY (issue #14 — no longer hostage to the session's read method), and

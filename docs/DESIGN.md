@@ -472,7 +472,7 @@ It solves its two sub-problems **without a network call and without reading the 
   The closing banner matters as much as the opening one: a `tail` can start inside the log, where a forged marker has nothing above it to give it away.
   A marker also has to be a whole line, because a job's name appears both ahead of each log line and in the report's own `Failed checks:` line.
   And every event in one read that ends a watch has to be a finished one, so a `check_failure` above a `ready` rules the `ready` out.
-  The same holds across a session's separate reads of one report, unless two launches wrote their reports to the same log, or the session used the `Read` tool as well as Bash: then only the `Read` results are looked at.
+  The same holds across a session's separate reads of one report, whether it used the `Read` tool, Bash or both, unless two launches wrote their reports to the same log.
   And only the *terminal* markers count, never the `ready_watching` / `blocked_watching` notices of a `PR_SENTINEL_WATCH_UNTIL=closed` watch (see [above](#why-ready-ends-the-watch-by-default-and-what-closed-mode-changes)).
 
   When the output file is gone, the hook goes by what the session's own read of it printed, and the question becomes which of those lines the report wrote.
