@@ -138,6 +138,55 @@ class RunParallel(unittest.TestCase):
             with self.subTest(cpus=cpus):
                 self.assertEqual(run_parallel.default_jobs(cpus), want)
 
+    def test_time_limits_grow_with_the_load(self):
+        for load, cpus, want in ((0, 18, 1), (9, 18, 1), (24, 18, 3),
+                                 (46, 18, 5), (131, 18, 5), (4, 2, 4)):
+            with self.subTest(load=load, cpus=cpus):
+                self.assertEqual(run_parallel.load_scale(load, cpus), want)
+
+    def run_at_load(self, load, scale=None):
+        """(exit code, stderr) of the runner on a machine whose load average is
+        `load`, over one test that fails with the scale it was given."""
+        env = dict(os.environ)
+        env.pop("PR_SENTINEL_PROBE_TIMEOUT_SCALE", None)
+        if scale is not None:
+            env["PR_SENTINEL_PROBE_TIMEOUT_SCALE"] = scale
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "test_sample.py").write_text(textwrap.dedent("""
+                import os, unittest
+                class T(unittest.TestCase):
+                    def test_a(self):
+                        self.fail("scale=%s;" % os.environ.get(
+                            "PR_SENTINEL_PROBE_TIMEOUT_SCALE"))
+                """), encoding="utf-8")
+            code = ("import os, sys\n"
+                    "sys.path.insert(0, %r)\n"
+                    "import run_parallel\n"
+                    "os.getloadavg = lambda: (%r, 0.0, 0.0)\n"
+                    "os.cpu_count = lambda: 8\n"
+                    "sys.exit(run_parallel.main(%r))\n"
+                    % (str(RUNNER.parent), load, tmp))
+            proc = subprocess.run([sys.executable, "-c", code], env=env,
+                                  capture_output=True, text=True, timeout=60)
+        return proc.returncode, proc.stderr
+
+    def test_a_busy_machine_gives_the_tests_a_scale_and_says_so(self):
+        rc, err = self.run_at_load(12.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("scale=3;", err)
+        self.assertIn("load average 12: watcher and overlap time limits are "
+                      "3 times longer", err)
+
+    def test_a_quiet_machine_leaves_the_scale_unset(self):
+        _, err = self.run_at_load(4.0)
+        self.assertIn("scale=None;", err)
+        self.assertNotIn("load average", err)
+
+    def test_a_scale_already_set_is_kept(self):
+        _, err = self.run_at_load(40.0, scale="2")
+        self.assertIn("scale=2;", err)
+        self.assertNotIn("load average", err)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -114,6 +114,14 @@ def timeout_scale():
         return 1
     return scale if scale > 1 else 1
 
+
+def watch_budget():
+    """The watcher's own default timeout here, in seconds. Longer than the
+    subprocess cap at every scale: a watcher that gives up first exits 0, and a
+    test that only checks for absent text then passes."""
+    return str(30 * timeout_scale())
+
+
 GH_STUB = textwrap.dedent(
     """\
     #!/usr/bin/env bash
@@ -464,7 +472,7 @@ class WatcherCase(unittest.TestCase):
         # Fast, deterministic defaults; individual tests can override.
         run_env.setdefault("PR_SENTINEL_INTERVAL", "1")
         run_env.setdefault("PR_SENTINEL_MAX_INTERVAL", "1")
-        run_env.setdefault("PR_SENTINEL_TIMEOUT", "30")
+        run_env.setdefault("PR_SENTINEL_TIMEOUT", watch_budget())
         if env:
             run_env.update(env)
 
@@ -501,7 +509,7 @@ class WatcherCase(unittest.TestCase):
         real = self._run
 
         def spy(argv, env, cap, max_calls, idle_only=False):
-            seen.append(cap)
+            seen.append((cap, env["PR_SENTINEL_TIMEOUT"]))
             return real(argv, env, cap, max_calls, idle_only)
 
         saved = os.environ.pop("PR_SENTINEL_PROBE_TIMEOUT_SCALE", None)
@@ -516,9 +524,9 @@ class WatcherCase(unittest.TestCase):
         self.run_watcher(files)
         os.environ["PR_SENTINEL_PROBE_TIMEOUT_SCALE"] = "3"
         self.run_watcher(files)
-        self.assertEqual(seen, [20, 60],
+        self.assertEqual(seen, [(20, "30"), (60, "90")],
                          "unset must cap at 20s and a scale of 3 must carry "
-                         "that to 60s")
+                         "that to 60s, with the watcher's own budget above it")
 
     # -- runs that could not be measured (Q52) -------------------------------
 
@@ -3037,7 +3045,7 @@ class WatcherCase(unittest.TestCase):
         run_env["GH_STUB_DIR"] = scen
         run_env.setdefault("PR_SENTINEL_INTERVAL", "1")
         run_env.setdefault("PR_SENTINEL_MAX_INTERVAL", "1")
-        run_env.setdefault("PR_SENTINEL_TIMEOUT", "30")
+        run_env.setdefault("PR_SENTINEL_TIMEOUT", watch_budget())
         if env:
             run_env.update(env)
         return self._watch(pr, run_env, timeout)
