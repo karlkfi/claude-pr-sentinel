@@ -9,8 +9,8 @@ straight into `refs/remotes/`, so nothing here touches the network; the two
 `gh` calls are the only stubbed thing, via a stub on PATH that prints fixture
 files:
 
-  pr_list      -> the JSON `gh pr list --json number,headRefName,headRefOid,files`
-                  returns
+  pr_list      -> the JSON `gh pr list --json
+                  number,baseRefName,headRefName,headRefOid,files` returns
   pr_diff.<N>  -> the unified diff `gh pr diff <N>` returns
                   (absent = the call fails, as a rate-limited token would)
 
@@ -273,13 +273,17 @@ class Scenario:
     def _at(repo):
         return "@" + repo.replace("/", "_") if repo else ""
 
-    def pr_list(self, prs, repo=""):
+    def pr_list(self, prs, repo="", bases=None):
         """`prs` is [(number, headRefName, [paths])], with the PR's head commit
         as an optional fourth element — `headRefOid` is empty without it, as for
         a head this clone has never seen. `repo` serves them to a
-        `gh pr list --repo <repo>` only."""
+        `gh pr list --repo <repo>` only. `bases` is {number: baseRefName} for
+        a PR that is not opened against `main`; None leaves the field out."""
+        bases = bases or {}
         self.fixture("pr_list" + self._at(repo), json.dumps(
             [{"number": pr[0], "headRefName": pr[1],
+              **({} if bases.get(pr[0], "main") is None
+                 else {"baseRefName": bases.get(pr[0], "main")}),
               "headRefOid": pr[3] if len(pr) > 3 else "",
               "files": [{"path": p} for p in pr[2]]} for pr in prs]))
 
@@ -1539,6 +1543,86 @@ class StackedBranches(unittest.TestCase):
         self.assertEqual(s.hits(), [])
 
 
+class OtherBases(unittest.TestCase):
+    """Two PRs collide where both land. A backport to a release branch repeats
+    an edit `main` already holds, and an open PR against `main` that touches
+    the same lines never meets it."""
+
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+        self.s = Scenario(tmp, {"app.py": numbered(80)},
+                          {"app.py": numbered(80, 40, "OURS")})
+        git(self.s.root, "update-ref", "refs/remotes/origin/release", "main")
+        self.s.pr_diff(7, "app.py", 40)
+        self.hit = [[7, ["app.py"], overlap.RANGED]]
+
+    def listed(self, base):
+        self.s.pr_list([(7, "other", ["app.py"])], bases={7: base})
+
+    def test_a_pr_on_the_default_branch_is_not_compared_to_a_backport(self):
+        self.listed("main")
+        self.assertEqual(self.s.hits(base="release"), [])
+
+    def test_a_pr_on_the_same_release_branch_still_collides(self):
+        self.listed("release")
+        self.assertEqual(self.s.hits(base="release"), self.hit)
+
+    def test_an_undeclared_base_is_the_default_branch(self):
+        self.listed("main")
+        self.assertEqual(self.s.hits(), self.hit)
+        self.listed("release")
+        self.assertEqual(self.s.hits(), [])
+
+    def test_an_identical_edit_on_another_base_is_a_backport(self):
+        """The trial-merged shape: the open PR's head is here and makes the
+        very edit this branch makes."""
+        self.s.branch_off("other", {"app.py": numbered(80, 40, "OURS")})
+        prs = [(7, "other", ["app.py"], self.s.oid("other"))]
+        self.s.pr_list(prs)
+        self.assertEqual(self.s.hits(base="main"),
+                         [[7, ["app.py"], overlap.MERGED]])
+        self.assertEqual(self.s.hits(base="release"), [])
+
+    def test_a_stacked_pr_lands_where_its_parent_does(self):
+        """#7 is opened against #6's head, so it reaches `main` when #6 does
+        and still collides with a create against `main`."""
+        self.s.pr_list([(6, "parent", ["lib.py"]), (7, "other", ["app.py"])],
+                       bases={7: "parent"})
+        self.assertEqual(self.s.hits(), self.hit)
+        self.s.pr_list([(6, "parent", ["lib.py"]), (7, "other", ["app.py"])],
+                       bases={6: "release", 7: "parent"})
+        self.assertEqual(self.s.hits(), [])
+
+    def test_a_create_stacked_on_a_release_pr_lands_on_the_release(self):
+        git(self.s.root, "update-ref", "refs/remotes/origin/parent", "main")
+        prs = [(6, "parent", ["lib.py"]), (7, "other", ["app.py"])]
+        self.s.pr_list(prs, bases={6: "release"})
+        self.assertEqual(self.s.hits(base="parent"), [])
+        self.s.pr_list(prs, bases={6: "release", 7: "release"})
+        self.assertEqual(self.s.hits(base="parent"), self.hit)
+
+    def test_a_base_ref_that_names_no_branch_compares_every_pr(self):
+        """`PR_SENTINEL_BASE_REF` takes any revision, and only an `origin/`
+        ref says which branch the PR lands on. The check stays on without it."""
+        self.listed("release")
+        sha = self.s.oid("main")
+        self.assertEqual(self.s.hits({"PR_SENTINEL_BASE_REF": sha}), self.hit)
+        self.assertEqual(
+            self.s.hits({"PR_SENTINEL_BASE_REF": "origin/main"}), [])
+
+    def test_a_pr_with_no_base_listed_is_still_compared(self):
+        self.listed(None)
+        self.assertEqual(self.s.hits(base="release"), self.hit)
+
+    def test_the_guard_allows_a_backport_and_denies_beside_it(self):
+        self.listed("main")
+        self.assertEqual(
+            self.s.guard("gh pr create --base release --fill"), "")
+        self.assertIn("#7", GuardDeny.deny_reason(
+            self, self.s.guard("gh pr create --base main --fill")))
+
+
 class DeclaredBase(unittest.TestCase):
     """Reading `--base` off the create. `pflag` accepts four spellings."""
 
@@ -2200,6 +2284,7 @@ class NamedHead(unittest.TestCase):
         compare. The base has to resolve, or the check declines before the
         head is ever judged and the test proves nothing."""
         git(self.s.root, "update-ref", "refs/remotes/origin/spike", "main")
+        self.s.pr_list([(7, "other", ["app.py"])], bases={7: "spike"})
         self.deny_reason(self.s.guard("gh pr create --base spike --fill"))
         self.assertEqual(self.s.guard(
             "git push -q https://example.invalid/fork.git abc123:refs/heads/"
@@ -2321,7 +2406,7 @@ class ReadDisclosure(unittest.TestCase):
     def test_the_check_can_fail(self):
         """A clean scan and a broken extraction look identical, so prove the
         needle is found before trusting its absence."""
-        self.assertIn("number,headRefName,headRefOid,files",
+        self.assertIn("number,baseRefName,headRefName,headRefOid,files",
                       "\n".join(self.gh_argv_lines()),
                       "the field list moved; this scan no longer reads it")
 

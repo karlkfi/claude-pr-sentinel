@@ -1,6 +1,6 @@
 # Privacy Policy — pr-sentinel
 
-_Last updated: 2026-12-27_
+_Last updated: 2026-12-29_
 
 pr-sentinel is a Claude Code plugin that runs on your local machine.
 Its components have different data profiles, described honestly below: two hooks, a migration helper and an activity report that never leave your machine, one watcher that talks to GitHub, and one hook that asks GitHub a single narrow question before you open a pull request.
@@ -48,7 +48,7 @@ It ships as one bash watcher and a few stdlib-only Python scripts (the hook entr
 - **Runs locally for every decision except the overlap check.** The poll deny, the auto-allow and the duplicate deny make no network call at all: `tests/test_privacy.py` drives each one and records no connection attempt, no process and no file write.
 - **The overlap check talks to GitHub**, through your already-authenticated `gh` CLI, and only when you run a `gh pr create`.
   It reads your local repo — the one a `cd` or `pushd` earlier in the same command moves to, else the session's — with `git diff` / `git merge-base` / `git rev-parse` / `git merge-tree` to learn which lines the branch being opened changes — the `--head` the create names, else the branch a `git checkout`/`git switch` earlier in the same command moves to, else the checked-out one — and whether this branch is built on top of the `--base` the create declares, or on an open PR's head commit — then issues two read-only queries, against the repository the create's `--repo` names when it names one:
-  - `gh pr list --json number,headRefName,headRefOid,files` — the open PRs, their head branch names and head commits, and the paths each one touches;
+  - `gh pr list --json number,baseRefName,headRefName,headRefOid,files` — the open PRs, their base and head branch names and head commits, and the paths each one touches;
   - `gh pr diff <number>` — the diff of at most **three** PRs, and only ones that already share a path with your branch, to compare line ranges rather than filenames.
     `gh` lists at most 100 paths per PR, so a PR listing 100 is fetched too: the paths past that cut are only in its diff.
 - **The overlap check trial-merges locally.** Where an open PR's head commit is already in your clone, `git merge-tree` merges it with your branch and with your fork point.

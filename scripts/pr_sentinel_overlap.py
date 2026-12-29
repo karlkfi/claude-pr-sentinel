@@ -54,6 +54,13 @@ ordinary way to open a stack, and refusing it spent a human override per child.
 A branch that replays the parent's work as new commits carries no such head and
 is still compared — that is the duplicate this check exists for.
 
+**Only a PR that lands on the same branch is compared.** A backport to a
+release branch repeats an edit the default branch already holds, and never
+meets an open PR against the default branch that touches the same lines. A PR
+opened against another open PR's head lands where that one does. Where the
+branch this create lands on has no name — `PR_SENTINEL_BASE_REF` set to
+something other than an `origin/` ref — every open PR is compared.
+
 **The branch judged is the one the create opens.** A create that names `--head`,
 or follows a `git checkout`/`git switch` in the same command, is judged on that
 branch rather than on whatever HEAD is when the hook runs — the hook runs before
@@ -207,6 +214,31 @@ def base_ref(root, declared=''):
     out = git(root, 'symbolic-ref', '--short', '--quiet',
               'refs/remotes/origin/HEAD')
     return out.strip() if out and out.strip() else FALLBACK_BASE_REF
+
+
+def landing_branch(ref, declared=''):
+    """The branch name `base_ref`'s answer stands for, or '' when it has none.
+
+    Only the create's own `--base` and an `origin/` ref name a branch on
+    GitHub. `PR_SENTINEL_BASE_REF` takes any revision, and one that is not an
+    `origin/` ref says where to number from without saying where the PR lands.
+    """
+    declared = (declared or '').strip()
+    if declared:
+        return declared
+    return ref[len('origin/'):] if ref.startswith('origin/') else ''
+
+
+def lands_on(name, parents):
+    """The branch a PR opened against `name` ends up on, given `parents` as
+    {head branch: base branch} for the open PRs. A stacked PR is retargeted to
+    its parent's base when the parent merges, so the chain is followed to a
+    branch that is no open PR's head."""
+    seen = set()
+    while name in parents and name not in seen:
+        seen.add(name)
+        name = parents[name]
+    return name
 
 
 def hunk_range(start, count, widen):
@@ -460,15 +492,16 @@ def open_prs(root, repo=''):
     """Open PRs with the paths each one touches, or None.
 
     The field list is deliberately narrow and must stay that way: `number` and
-    `headRefName` identify the PR, `headRefOid` says whether this branch is
-    built on it, `files` is what the comparison needs. A
+    `headRefName` identify the PR, `baseRefName` says where it lands,
+    `headRefOid` says whether this branch is built on it, `files` is what the
+    comparison needs. A
     human-writable field here (`title`, `body`) would be echoed into the
     session by the deny — the channel this plugin exists to keep shut.
     """
     status, out = capture(
         ('gh', 'pr', 'list', '--state', 'open', '--limit', str(MAX_OPEN_PRS),
-         '--json', 'number,headRefName,headRefOid,files') + repo_args(repo),
-        root)
+         '--json', 'number,baseRefName,headRefName,headRefOid,files')
+        + repo_args(repo), root)
     if status != 0:
         return None
     try:
@@ -583,11 +616,18 @@ def overlapping_prs(cwd, declared_base='', head='', repo=''):
             if not mine:
                 return []
             inherited = found[1]
+    parents = {pr['headRefName']: pr['baseRefName'] for pr in prs
+               if pr.get('headRefName') and pr.get('baseRefName')}
+    landing = lands_on(landing_branch(base, declared_base), parents)
     patterns = ignore_patterns()
     hits, fetched = [], 0
     for pr in prs:
         if pr.get('headRefName') == branch:
             continue                     # this branch's own PR, already open
+        theirs_base = pr.get('baseRefName')
+        if (landing and theirs_base
+                and lands_on(theirs_base, parents) != landing):
+            continue                     # lands on another branch: never meets
         if pr.get('headRefName') in inherited:
             continue                     # the stack's parent: inherited work
         shared = [p for p in may_share(pr, mine)

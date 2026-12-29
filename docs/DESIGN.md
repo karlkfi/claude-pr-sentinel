@@ -104,7 +104,7 @@ Where no merge can run, the ranges stand in for it with git's own rule, and a su
 Proximity alone there had refused a one-row table edit five lines from a row an open draft inserted, which git merges, and auto mode refused the override that create then needed.
 Nothing is fetched, because a head known only to GitHub is reachable by the deny's own `git fetch` line, which the model can run and a hook should not.
 
-This is the one place a hook talks to GitHub, so the field list is the security surface: `number`, `headRefName`, `headRefOid`, `files`, and the diffs of at most three PRs that already share a path.
+This is the one place a hook talks to GitHub, so the field list is the security surface: `number`, `baseRefName`, `headRefName`, `headRefOid`, `files`, and the diffs of at most three PRs that already share a path.
 `files` stops at 100 paths, alphabetically, so a PR listing 100 counts as sharing one until its diff says otherwise — a 112-file PR once hid the only file that really conflicted past the cut.
 Not the title — a denial's text lands in the session's context, and a title is written by whoever opened that PR, which is the channel this plugin exists to keep shut.
 Every probe fails silent, so the cost of a missing `gh`, an unresolvable base ref or a rate-limited token is a missed catch rather than a create nobody can make.
