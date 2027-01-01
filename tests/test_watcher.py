@@ -4002,7 +4002,7 @@ class PrivacyDisclosure(unittest.TestCase):
         self.assertEqual(
             json_fields((REPO / "scripts" / "pr_sentinel_overlap.py")
                         .read_text(encoding="utf-8")),
-            {"number", "headRefName", "headRefOid", "files"})
+            {"number", "baseRefName", "headRefName", "headRefOid", "files"})
 
     def test_every_json_reader_is_checked(self):
         """The gate reads components plus `JSON_HELPERS`, so a `--json` read

@@ -162,6 +162,11 @@ A branch that carries the parent's *change* without its commit — the same work
 So is a branch cut before the parent's latest push, whose inherited hunks read as repeats of the parent's until you restack onto its current head.
 If a declared parent has since been rebased and you have not restacked onto it, the two sides are numbered in different pre-images and no comparison between them means anything, so the check declines outright rather than guess.
 
+**Only a PR that lands on the same branch is compared.** A backport to a release branch repeats an edit the default branch already holds, and an open PR against the default branch that touches the same lines never meets it.
+So a create with `--base release-1.2` is compared against the open PRs whose base is `release-1.2`, and a create with no `--base` against the ones on the default branch.
+A PR opened against another open PR's branch counts as landing where that one does.
+If you set `PR_SENTINEL_BASE_REF` to something other than an `origin/` ref and the create names no `--base`, the check cannot tell which branch the PR lands on and compares every open PR.
+
 **The branch checked is the one the create opens.** The hook runs before any of the command does, so in `git checkout topic && gh pr create` the checked-out branch is still the previous one.
 A `--head` on the create names the branch, and failing that, the last `git checkout <branch>` or `git switch <branch>` earlier in the same command does; otherwise it is the checked-out branch.
 A named head that is no branch here, locally or on `origin`, leaves nothing to compare and the check declines.
@@ -465,7 +470,7 @@ All watcher knobs are environment variables read at launch; defaults are safe.
 | `PR_SENTINEL_AUTOALLOW` | (on) | auto-approve the plugin's own watcher launch so it isn't prompted by the base Bash permission; `0`/`false`/empty keeps the prompt (see below) |
 | `PR_SENTINEL_OVERLAP_ENABLED` | (on) | deny a `gh pr create` whose branch collides with an open PR; `false`/`0`/empty turns the check off, and with it the only GitHub query any hook makes (see [Overlapping pull requests](#overlapping-pull-requests)) |
 | `PR_SENTINEL_OVERLAP_IGNORE` | (unset) | comma-separated glob patterns the overlap check discounts — for a file every branch edits by construction, e.g. `CHANGELOG.md,docs/roadmap.md` |
-| `PR_SENTINEL_BASE_REF` | (`origin/HEAD`, else `origin/main`) | the ref the overlap check forks this branch from when computing its changed lines. One value for every branch in the repo, so a `--base` on the `gh pr create` itself wins over it, and so does an open PR whose head this branch is [stacked](#overlapping-pull-requests) on |
+| `PR_SENTINEL_BASE_REF` | (`origin/HEAD`, else `origin/main`) | the ref the overlap check forks this branch from when computing its changed lines. One value for every branch in the repo, so a `--base` on the `gh pr create` itself wins over it, and so does an open PR whose head this branch is [stacked](#overlapping-pull-requests) on. An `origin/<branch>` value also names the branch whose open PRs are compared; any other revision compares them all |
 | `PR_SENTINEL_PROBE_TIMEOUT_SCALE` | `1` | whole-number multiplier on the overlap check's per-probe subprocess budget (5s). Raise it on a machine loaded enough that probes blow the cap and the check silently fails open. **Floored at 1**: no value set here can shorten a budget, because a shorter one only widens that fail-open. Anything but a whole number above 1 falls back to `1`, and the test suite reads the same knob for its own subprocess bounds. Unrelated to `PR_SENTINEL_TIMEOUT`, which is the whole watch's budget |
 | `PR_SENTINEL_DISABLE` | (unset) | `1` disables the PostToolUse nudge, the Stop backstop, and the watcher-launch auto-allow |
 | `PR_SENTINEL_SESSIONS_ROOT` | (platform default) | overrides the session-store path the [migration helper](#migrating-from-desktop-auto-fix) scans (same as its `--root`) |
